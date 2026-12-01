@@ -28,6 +28,9 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version: stable }
       - uses: mlugg/setup-zig@v2
+        # Pinned: unpinned, it looks up the latest on ziglang.org, from
+        # every job and its cleanup, and a failed lookup failed releases.
+        with: { version: 0.17.1 }
       - run: CC=clang go test -timeout 45m ./core ./internal/cbuild -v
   # The core's C tests and the conformance suite (the VM and the compiled
   # C) built with Fil-C (fil-c.org): every use after free, out-of-bounds
@@ -92,6 +95,9 @@ jobs:
       - name: GTK 4, libadwaita, WebKitGTK, libsoup 3, Poppler, a display and a session bus
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 libsoup-3.0-0 libpoppler-glib8t64 xvfb dbus clang
       - uses: mlugg/setup-zig@v2
+        # Pinned: unpinned, it looks up the latest on ziglang.org, from
+        # every job and its cleanup, and a failed lookup failed releases.
+        with: { version: 0.17.1 }
       - name: the prebuilt libraries (Zig's, as a release builds them) link with gcc and clang
         run: xvfb-run -a dbus-run-session go test ./cmd/asuka -run LinuxPrebuiltFromZig -v
       - name: the Linux host, driving real GTK widgets

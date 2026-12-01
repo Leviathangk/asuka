@@ -57,6 +57,9 @@ jobs:
         if: runner.os == 'macOS'
         run: sudo xcode-select -s /Applications/Xcode_26.0.app && xcrun swiftc --version
       - uses: mlugg/setup-zig@v2
+        # Pinned: unpinned, it looks up the latest on ziglang.org, from
+        # every job and its cleanup, and a failed lookup failed releases.
+        with: { version: 0.17.1 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: an NDK
