@@ -53,10 +53,11 @@ func HasC(dir string) bool {
 // StdC is the C of a std or sdk package (its asuka.toml's [c], paths
 // relative to dir) for t, a unit: platform/sqlite's is SQLite and asq,
 // sdk-sqlite-c. A release prebuilds it for every target (internal/
-// prebuilt, embedded: dir is the CLI's own copy); an app that imports the
+// prebuilt, embedded: dir is the CLI's own copy); kind is its tree's,
+// std or sdk (std.Origin), which names it; an app that imports the
 // package links it (core/link names it: AK_<STD|SDK>_<NAME>). Its libraries and
 // frameworks are the link's.
-func StdC(dir string, t Target, embedded bool) (Unit, []string, error) {
+func StdC(dir, kind string, t Target, embedded bool) (Unit, []string, error) {
 	cfg, err := pkgs.ReadC(dir)
 	if err != nil {
 		return Unit{}, nil, err
@@ -67,10 +68,10 @@ func StdC(dir string, t Target, embedded bool) (Unit, []string, error) {
 	if err != nil {
 		return Unit{}, nil, fmt.Errorf("%s: %v", manifest, err)
 	}
-	kind, name := "std", filepath.Base(dir)
-	if filepath.Base(filepath.Dir(dir)) == "sdk" {
-		kind = "sdk"
+	if kind != "std" && kind != "sdk" {
+		return Unit{}, nil, fmt.Errorf("cbuild: %s: not a std or sdk package", dir)
 	}
+	name := filepath.Base(dir)
 	u := Unit{Name: kind + "-" + name + "-c", Sources: srcs, Embedded: embedded,
 		Link: "AK_" + strings.ToUpper(kind+"_"+strings.ReplaceAll(name, "-", "_"))}
 	if len(cfg.Download) > 0 {

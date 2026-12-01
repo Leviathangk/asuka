@@ -8,7 +8,6 @@ import (
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/pkgs"
 	"github.com/egoist/asuka/lang/bytecode"
-	"github.com/egoist/asuka/std"
 )
 
 // Foreign is the C c (a module's) calls, for target t: its externs' glue,
@@ -31,7 +30,7 @@ func Foreign(c *bytecode.C, t cbuild.Target) (*cbuild.Foreign, error) {
 	}
 	if t.OS != "wasm" {
 		for _, d := range c.Std {
-			u, link, err := cbuild.StdC(d, t, std.Embedded())
+			u, link, err := StdC(d, t)
 			if err != nil {
 				return nil, err
 			}

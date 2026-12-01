@@ -136,6 +136,22 @@ func Glob(pattern string) ([]string, error) {
 	return out, nil
 }
 
+// Origin reports which of the packages the CLI carries dir is: "std" a
+// standard library package's directory, "sdk" a platform SDK package's,
+// with whether that tree is the CLI's embedded copy; ok is false for
+// another directory. Ask it rather than read dir's path: an installed
+// CLI's copies are in its cache, under no directory named std or sdk.
+func Origin(dir string) (kind string, embedded, ok bool) {
+	parent := filepath.Clean(filepath.Dir(dir))
+	if d, err := Dir(); err == nil && parent == filepath.Clean(d) {
+		return "std", Embedded(), true
+	}
+	if d, err := sdk.Dir(); err == nil && parent == filepath.Clean(d) {
+		return "sdk", sdk.Embedded(), true
+	}
+	return "", false, false
+}
+
 // Embedded reports whether Dir is the copy embedded in the CLI (an
 // installed CLI's), which its prebuilt libraries were built from.
 func Embedded() bool {

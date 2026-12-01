@@ -695,12 +695,16 @@ static ak_val ed25519_verify_fn(ak_val *args, uint32_t n) {
 // caller's), 64 bytes as Go keeps it: the seed, then the public key.
 static ak_val ed25519_key_fn(ak_val *args, uint32_t n) {
 	AK_UNUSED(n);
-	if (len(BYTES(0)) != 32) {
-		ak_throw_msg("crypto: an Ed25519 key's seed is 32 random bytes, not %zu", len(BYTES(0)));
+	// The seed read once, before the allocation: read after it, args[0]
+	// might (as far as the compiler knows) be another value, and GCC
+	// warns of a copy of 32 bytes from data()'s "".
+	const ak_bytes *seed = BYTES(0);
+	if (!seed || seed->len != 32) {
+		ak_throw_msg("crypto: an Ed25519 key's seed is 32 random bytes, not %zu", len(seed));
 		return (ak_val){.p = NULL};
 	}
 	ak_bytes *out = ak_bytes_new(NULL, 64);
-	memcpy(out->data, data(BYTES(0)), 32);
+	memcpy(out->data, seed->data, 32);
 	ak_ed25519_public(out->data, out->data + 32);
 	return (ak_val){.p = out};
 }

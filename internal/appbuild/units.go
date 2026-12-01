@@ -26,7 +26,7 @@ func Units(t cbuild.Target) ([]cbuild.Unit, error) {
 	}
 	units := []cbuild.Unit{cbuild.CoreUnit(core)}
 	for _, d := range StdCDirs() {
-		u, _, err := cbuild.StdC(d, t, std.Embedded())
+		u, _, err := StdC(d, t)
 		if err != nil {
 			return nil, err
 		}
@@ -103,6 +103,16 @@ func StdCDirs() []string {
 	return out
 }
 
+// StdC is cbuild.StdC for dir, a package the CLI carries: its kind and
+// whether it's the CLI's own copy from std.Origin.
+func StdC(dir string, t cbuild.Target) (cbuild.Unit, []string, error) {
+	kind, embedded, ok := std.Origin(dir)
+	if !ok {
+		return cbuild.Unit{}, nil, fmt.Errorf("appbuild: %s isn't a std or sdk package", dir)
+	}
+	return cbuild.StdC(dir, kind, t, embedded)
+}
+
 // SQLiteExports are what the web's SQLite module exports to its worker
 // (platform/web/src/sqlite-engine.js): asq's entry point and version, and
 // allocation for the worker to pass bytes in.
@@ -119,7 +129,7 @@ func SQLiteWasm(debug bool) (string, error) {
 		return "", fmt.Errorf("appbuild: no platform/sqlite")
 	}
 	t := cbuild.Target{OS: "wasm", Arch: "wasm32"}
-	u, _, err := cbuild.StdC(dir, t, std.Embedded())
+	u, _, err := StdC(dir, t)
 	if err != nil {
 		return "", err
 	}

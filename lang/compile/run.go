@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -18,38 +18,20 @@ import (
 	"github.com/egoist/asuka/std"
 )
 
-// FindCore finds the C core's directory (core/, with core/runner): from
-// ASUKA_CORE, beside this source file (go run, go test), or up from the
-// working directory.
+// FindCore finds the C core's directory (core/, with core/runner) as the
+// builds do (cbuild.CoreDir): ASUKA_CORE, a checkout's above the working
+// directory or the executable, else the CLI's embedded copy, so an
+// installed CLI's runner is built from the sources it carries, not from
+// wherever the CLI was compiled.
 func FindCore() (string, error) {
-	ok := func(d string) bool {
-		_, err := os.Stat(filepath.Join(d, "runner", "main.c"))
-		return err == nil
+	d, err := cbuild.CoreDir()
+	if err != nil {
+		return "", err
 	}
-	if d := os.Getenv("ASUKA_CORE"); d != "" {
-		if ok(d) {
-			return d, nil
-		}
-		return "", errors.New("ASUKA_CORE (" + d + ") isn't the core's directory: it has no runner/main.c")
+	if _, err := os.Stat(filepath.Join(d, "runner", "main.c")); err != nil {
+		return "", fmt.Errorf("%s isn't the C core's directory: it has no runner/main.c", d)
 	}
-	if _, file, _, found := runtime.Caller(0); found {
-		d := filepath.Join(filepath.Dir(file), "..", "..", "core")
-		if ok(d) {
-			return filepath.Clean(d), nil
-		}
-	}
-	wd, _ := os.Getwd()
-	for d := wd; ; {
-		if ok(filepath.Join(d, "core")) {
-			return filepath.Join(d, "core"), nil
-		}
-		parent := filepath.Dir(d)
-		if parent == d {
-			break
-		}
-		d = parent
-	}
-	return "", errors.New("can't find the C core (core/runner/main.c): set ASUKA_CORE to its directory")
+	return d, nil
 }
 
 // Runner builds (once, cached) the VM runner, asuka-run.
@@ -108,7 +90,11 @@ func Foreign(m *bytecode.Module, units []cbuild.CUnit, link []string) (*cbuild.F
 		f.Glue = glue
 	}
 	for _, d := range m.C.Std {
-		u, l, err := cbuild.StdC(d, cbuild.Host(), std.Embedded())
+		kind, embedded, ok := std.Origin(d)
+		if !ok {
+			return nil, fmt.Errorf("compile: %s isn't a std or sdk package", d)
+		}
+		u, l, err := cbuild.StdC(d, kind, cbuild.Host(), embedded)
 		if err != nil {
 			return nil, err
 		}
