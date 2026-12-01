@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/asuka/internal/appbuild"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // asuka publish: a release build, numbered after the store's last,
@@ -591,7 +592,7 @@ func publishIOSSteps(c *ascClient, app *asukaApp, o *publishOptions, notes map[s
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s (%s) on App Store Connect\n", a.Attributes.Name, id)
+	fmt.Fprintf(progress.Stdout, "asuka: %s (%s) on App Store Connect\n", a.Attributes.Name, id)
 	if err := c.checkPlatform(a.ID); err != nil {
 		return err
 	}
@@ -617,7 +618,7 @@ func publishIOSSteps(c *ascClient, app *asukaApp, o *publishOptions, notes map[s
 		}
 		cfg.Build = n
 		if high > 0 {
-			fmt.Printf("asuka: build %d (App Store Connect's highest is %d)\n", n, high)
+			fmt.Fprintf(progress.Stdout, "asuka: build %d (App Store Connect's highest is %d)\n", n, high)
 		}
 		if path, err = build(app, &o.buildOptions); err != nil {
 			return err
@@ -629,7 +630,7 @@ func publishIOSSteps(c *ascClient, app *asukaApp, o *publishOptions, notes map[s
 		return err
 	}
 	if o.noWait {
-		fmt.Printf("asuka: App Store Connect has %s (%s); Apple is processing it, and emails when it's done\n", info.version, info.build)
+		fmt.Fprintf(progress.Stdout, "asuka: App Store Connect has %s (%s); Apple is processing it, and emails when it's done\n", info.version, info.build)
 		return nil
 	}
 	buildID, err := c.processed(a.ID, uploadID, info.version, info.build)
@@ -650,7 +651,7 @@ func publishIOSSteps(c *ascClient, app *asukaApp, o *publishOptions, notes map[s
 			return err
 		}
 	}
-	fmt.Printf("asuka: %s %s (%s) is on App Store Connect, in TestFlight\n", a.Attributes.Name, info.version, info.build)
+	fmt.Fprintf(progress.Stdout, "asuka: %s %s (%s) is on App Store Connect, in TestFlight\n", a.Attributes.Name, info.version, info.build)
 	return nil
 }
 
@@ -692,7 +693,7 @@ func publishAndroid(p *playClient, app *asukaApp, o *publishOptions, notes map[s
 	if notes, err = localizeNotes(notes, lang, 500, "Google Play"); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s on Google Play\n", pkg)
+	fmt.Fprintf(progress.Stdout, "asuka: %s on Google Play\n", pkg)
 	// A watch app's release goes on the form factor's track: Google Play
 	// numbers its builds with the phone's (one more than the highest of
 	// either), so they never take each other's version code.
@@ -709,7 +710,7 @@ func publishAndroid(p *playClient, app *asukaApp, o *publishOptions, notes map[s
 		}
 		cfg.Build = n
 		if high > 0 {
-			fmt.Printf("asuka: version code %d (Google Play's highest is %d)\n", n, high)
+			fmt.Fprintf(progress.Stdout, "asuka: version code %d (Google Play's highest is %d)\n", n, high)
 		}
 		if path, err = build(app, &o.buildOptions); err != nil {
 			return err
@@ -749,9 +750,9 @@ func publishAndroid(p *playClient, app *asukaApp, o *publishOptions, notes map[s
 	}
 	committed = true
 	what := map[string]string{"completed": "released", "inProgress": fmt.Sprintf("rolling out to %g%% of users", o.rollout*100), "draft": "a draft"}[status]
-	fmt.Printf("asuka: version code %d is on Google Play's %s track, %s\n", vc, track, what)
+	fmt.Fprintf(progress.Stdout, "asuka: version code %d is on Google Play's %s track, %s\n", vc, track, what)
 	if !sent {
-		fmt.Println("asuka: Play holds the app's changes for you to send for review: send them in the Play Console (Publishing overview)")
+		fmt.Fprintln(progress.Stdout, "asuka: Play holds the app's changes for you to send for review: send them in the Play Console (Publishing overview)")
 	}
 	return nil
 }

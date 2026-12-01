@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/target"
 	iosHost "github.com/egoist/asuka/platform/ios"
 )
@@ -49,7 +50,7 @@ func buildIOSFramework(app *asukaApp, o *buildOptions) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("asuka: building %s %s as a framework for %s\n", cfg.Name, cfg.Version, map[bool]string{true: "devices", false: "the simulator"}[sdk == "iphoneos"])
+		fmt.Fprintf(progress.Stdout, "asuka: building %s %s as a framework for %s\n", cfg.Name, cfg.Version, map[bool]string{true: "devices", false: "the simulator"}[sdk == "iphoneos"])
 		lib, err := tc.buildCore(work, m, nil)
 		if err != nil {
 			return err
@@ -68,8 +69,8 @@ func buildIOSFramework(app *asukaApp, o *buildOptions) error {
 	if err := tc.createXCFramework(o.out, out, slices); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s in %s\n", out, time.Since(start).Round(time.Second))
-	fmt.Println("asuka: add it to your Xcode target (Embed & Sign), then: import AsukaApp; present(AsukaViewController(), animated: true)")
+	fmt.Fprintf(progress.Stdout, "asuka: %s in %s\n", out, time.Since(start).Round(time.Second))
+	fmt.Fprintln(progress.Stdout, "asuka: add it to your Xcode target (Embed & Sign), then: import AsukaApp; present(AsukaViewController(), animated: true)")
 	return nil
 }
 
@@ -145,7 +146,7 @@ func (t *iosToolchain) buildEmbedded(work string, app *asukaApp, lib string, fea
 		args = append(args, "-D", f)
 	}
 	args = append(args, t.cLink...)
-	fmt.Println("asuka: compiling the iOS host as a framework")
+	fmt.Fprintln(progress.Stdout, "asuka: compiling the iOS host as a framework")
 	if err := t.run(work, nil, "xcrun", append(args, swift...)...); err != nil {
 		return "", err
 	}

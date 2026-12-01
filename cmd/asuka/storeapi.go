@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // What the App Store Connect and Google Play clients share: signed JWTs,
@@ -101,7 +103,7 @@ func (s storeHTTP) retry(f func() error) error {
 			d = r.wait
 		}
 		if s.verbose {
-			fmt.Printf("asuka: %v; trying again in %s\n", r.err, d)
+			fmt.Fprintf(progress.Stdout, "asuka: %v; trying again in %s\n", r.err, d)
 		}
 		s.sleep(d)
 		wait = min(wait*2, time.Minute)

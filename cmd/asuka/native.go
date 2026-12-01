@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/egoist/asuka/internal/cachedir"
+	"github.com/egoist/asuka/internal/progress"
 
 	"github.com/egoist/asuka/internal/nativegen"
 )
@@ -249,7 +250,7 @@ func generateNative(dir string) error {
 		return err
 	}
 	for _, w := range wrote {
-		fmt.Printf("asuka: wrote %s\n", filepath.Join(rel(dir), w))
+		fmt.Fprintf(progress.Stdout, "asuka: wrote %s\n", filepath.Join(rel(dir), w))
 	}
 	os.MkdirAll(filepath.Dir(sp), 0o755)
 	return os.WriteFile(sp, []byte(stamp), 0o644)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/target"
 )
@@ -96,7 +97,7 @@ func programExe(p *appbuild.Project, t cbuild.Target, dir, version string, verbo
 	}
 	exe := filepath.Join(dir, programExeName(app.name, t))
 	if verbose {
-		fmt.Printf("asuka: building %s for %s\n", app.name, t)
+		fmt.Fprintf(progress.Stdout, "asuka: building %s for %s\n", app.name, t)
 	}
 	if t.OS == "darwin" {
 		natives, err := nativeFor(app, "macos")
@@ -158,7 +159,7 @@ func cmdBuildProgram(p *appbuild.Project, o *buildOptions) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s\n", relToCwd(exe))
+	fmt.Fprintf(progress.Stdout, "asuka: %s\n", relToCwd(exe))
 	return nil
 }
 
@@ -268,7 +269,7 @@ func bundlePrograms(app *asukaApp, t cbuild.Target, dir string, verbose bool) ([
 				return nil, err
 			}
 		}
-		fmt.Printf("asuka: building %s, the app's program\n", b.Name)
+		fmt.Fprintf(progress.Stdout, "asuka: building %s, the app's program\n", b.Name)
 		work, err := os.MkdirTemp("", "asuka-bin-")
 		if err != nil {
 			return nil, err
@@ -301,7 +302,7 @@ func builtProgram(b appbuild.Bin, dir string, t cbuild.Target, out string, verbo
 	exe := filepath.Join(out, programExeName(b.Name, t))
 	args, env := b.Command(t, exe)
 	if verbose {
-		fmt.Printf("asuka: %s %s\n", strings.Join(env, " "), strings.Join(args, " "))
+		fmt.Fprintf(progress.Stdout, "asuka: %s %s\n", strings.Join(env, " "), strings.Join(args, " "))
 	}
 	c := exec.Command(args[0], args[1:]...)
 	c.Dir = dir
@@ -351,19 +352,19 @@ func devProgram(dir, bin string, args []string, stop chan os.Signal) error {
 		m, err := compileProject(p, target.Host())
 		watchEmbeds(w, p.Uses(target.Host()))
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "asuka:", err)
+			fmt.Fprintln(progress.Stderr, "asuka:", err)
 			return
 		}
 		r, err := appbuild.StartProgram(m, appbuild.ProgramOptions{Name: p.ProgramName(), Args: args, Trim: cwdOr(p.Dir), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr})
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "asuka:", err)
+			fmt.Fprintln(progress.Stderr, "asuka:", err)
 			return
 		}
 		run = r
 		go func() {
 			code, err := r.Wait()
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "asuka:", err)
+				fmt.Fprintln(progress.Stderr, "asuka:", err)
 			}
 			ended <- code
 		}()
@@ -376,7 +377,7 @@ func devProgram(dir, bin string, args []string, stop chan os.Signal) error {
 		<-ended
 		run = nil
 	}
-	fmt.Printf("asuka: running %s; again with each change (Ctrl-C ends it)\n", p.ProgramName())
+	fmt.Fprintf(progress.Stdout, "asuka: running %s; again with each change (Ctrl-C ends it)\n", p.ProgramName())
 	start()
 	for {
 		select {
@@ -385,13 +386,13 @@ func devProgram(dir, bin string, args []string, stop chan os.Signal) error {
 			return nil
 		case code := <-ended:
 			run = nil
-			fmt.Printf("asuka: %s exited with %d; waiting for a change\n", p.ProgramName(), code)
+			fmt.Fprintf(progress.Stdout, "asuka: %s exited with %d; waiting for a change\n", p.ProgramName(), code)
 		case <-w.wake:
 			if src, proj := w.changed(); !src && !proj {
 				continue
 			}
 			halt()
-			fmt.Println("asuka: changed: running again")
+			fmt.Fprintln(progress.Stdout, "asuka: changed: running again")
 			start()
 		}
 	}

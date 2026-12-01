@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/syntax"
 )
 
@@ -27,7 +28,7 @@ func cmdFmt(args []string) error {
 	if err := fs.parse(args); err != nil {
 		return err
 	}
-	return runFmt(fs.Args(), write, list, os.Stdin, os.Stdout, os.Stderr)
+	return runFmt(fs.Args(), write, list, os.Stdin, progress.Stdout, progress.Stderr)
 }
 
 // errFmt says that some files had syntax errors, which runFmt printed.

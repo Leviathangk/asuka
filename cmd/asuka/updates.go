@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/distpkg"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 )
 
@@ -318,7 +319,7 @@ func writeUpdates(app *asukaApp, out string, b updateBuild, required bool) ([]st
 		if required {
 			return nil, errors.New("publishing needs the update signing key, or installed apps couldn't update to it: set ASUKA_UPDATE_PRIVATE_KEY or updates.privateKey")
 		}
-		fmt.Println("asuka: no update files: set ASUKA_UPDATE_PRIVATE_KEY (or updates.privateKey) to sign them")
+		fmt.Fprintln(progress.Stdout, "asuka: no update files: set ASUKA_UPDATE_PRIVATE_KEY (or updates.privateKey) to sign them")
 		return nil, nil
 	}
 	version := app.cfg.Version
@@ -392,7 +393,7 @@ func writeUpdates(app *asukaApp, out string, b updateBuild, required bool) ([]st
 		return nil, err
 	}
 	written = append(written, manifest)
-	fmt.Printf("asuka: %s: the update of %s for %s (%s), and its manifest %s\n", filepath.Join(dir, name), version, b.target, formatBytes(size), filepath.Base(manifest))
+	fmt.Fprintf(progress.Stdout, "asuka: %s: the update of %s for %s (%s), and its manifest %s\n", filepath.Join(dir, name), version, b.target, formatBytes(size), filepath.Base(manifest))
 	return written, nil
 }
 
@@ -519,9 +520,9 @@ func writeDeltas(u *updatesConfig, key ed25519.PrivateKey, slug, version, dir st
 	published, err := fetchManifest(u, b.target)
 	if err != nil {
 		if errors.Is(err, errNotPublished) {
-			fmt.Printf("asuka: no delta updates for %s: no version is published yet\n", b.target)
+			fmt.Fprintf(progress.Stdout, "asuka: no delta updates for %s: no version is published yet\n", b.target)
 		} else {
-			fmt.Printf("asuka: no delta updates for %s: %v\n", b.target, err)
+			fmt.Fprintf(progress.Stdout, "asuka: no delta updates for %s: %v\n", b.target, err)
 		}
 		return nil, nil
 	}
@@ -536,7 +537,7 @@ func writeDeltas(u *updatesConfig, key ed25519.PrivateKey, slug, version, dir st
 		}
 	}
 	if len(bases) == 0 {
-		fmt.Printf("asuka: no delta updates for %s: the published version is %s\n", b.target, published.Version)
+		fmt.Fprintf(progress.Stdout, "asuka: no delta updates for %s: the published version is %s\n", b.target, published.Version)
 		return nil, nil
 	}
 	bases = bases[:min(len(bases), n)]
@@ -554,17 +555,17 @@ func writeDeltas(u *updatesConfig, key ed25519.PrivateKey, slug, version, dir st
 		d, err := writeDelta(key, base, filepath.Join(work, strconv.Itoa(i)), path, version, b)
 		switch {
 		case err != nil:
-			fmt.Printf("asuka: no delta update from %s for %s: %v\n", base.Version, b.target, err)
+			fmt.Fprintf(progress.Stdout, "asuka: no delta update from %s for %s: %v\n", base.Version, b.target, err)
 			continue
 		case d.Size >= m.Size:
 			os.Remove(path)
-			fmt.Printf("asuka: no delta update from %s for %s: it's no smaller than the archive\n", base.Version, b.target)
+			fmt.Fprintf(progress.Stdout, "asuka: no delta update from %s for %s: it's no smaller than the archive\n", base.Version, b.target)
 			continue
 		}
 		d.URL = u.fileURL(version, name)
 		m.Deltas = append(m.Deltas, d)
 		files = append(files, path)
-		fmt.Printf("asuka: the delta update from %s for %s: %s, instead of %s\n", base.Version, b.target, formatBytes(d.Size), formatBytes(m.Size))
+		fmt.Fprintf(progress.Stdout, "asuka: the delta update from %s for %s: %s, instead of %s\n", base.Version, b.target, formatBytes(d.Size), formatBytes(m.Size))
 	}
 	// The AppImage's, from the AppImages of the same versions: an app run
 	// from one makes the new AppImage of its own file.
@@ -581,17 +582,17 @@ func writeDeltas(u *updatesConfig, key ed25519.PrivateKey, slug, version, dir st
 			switch {
 			case err != nil:
 				os.Remove(path)
-				fmt.Printf("asuka: no AppImage delta from %s for %s: %v\n", base.Version, b.target, err)
+				fmt.Fprintf(progress.Stdout, "asuka: no AppImage delta from %s for %s: %v\n", base.Version, b.target, err)
 				continue
 			case d.Size >= m.AppImage.Size:
 				os.Remove(path)
-				fmt.Printf("asuka: no AppImage delta from %s for %s: it's no smaller than the AppImage\n", base.Version, b.target)
+				fmt.Fprintf(progress.Stdout, "asuka: no AppImage delta from %s for %s: it's no smaller than the AppImage\n", base.Version, b.target)
 				continue
 			}
 			d.URL = u.fileURL(version, name)
 			m.AppImage.Deltas = append(m.AppImage.Deltas, d)
 			files = append(files, path)
-			fmt.Printf("asuka: the AppImage's delta from %s for %s: %s, instead of %s\n", base.Version, b.target, formatBytes(d.Size), formatBytes(m.AppImage.Size))
+			fmt.Fprintf(progress.Stdout, "asuka: the AppImage's delta from %s for %s: %s, instead of %s\n", base.Version, b.target, formatBytes(d.Size), formatBytes(m.AppImage.Size))
 		}
 	}
 	return files, nil
@@ -798,7 +799,7 @@ it can ship code to your users.`
 	if err := os.WriteFile(public, []byte(pubText+"\n"), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: wrote %s (secret: keep it safe) and %s\n\nAdd to asuka.toml:\n\n  [updates]\n  publicKey = %q\n  github = \"owner/name\"\n", secret, public, pubText)
+	fmt.Fprintf(progress.Stdout, "asuka: wrote %s (secret: keep it safe) and %s\n\nAdd to asuka.toml:\n\n  [updates]\n  publicKey = %q\n  github = \"owner/name\"\n", secret, public, pubText)
 	return nil
 }
 

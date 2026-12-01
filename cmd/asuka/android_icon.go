@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // androidIcons writes the launcher icons: the app's (asuka.toml's icon,
@@ -54,7 +56,7 @@ func androidIcon(ic iconConfig, res, name string) error {
 			return err
 		}
 		if !hasTransparency(fgLayer) {
-			fmt.Fprintf(os.Stderr, "asuka: icon foreground %s has no transparency: the launcher shows it as a square, its background unseen\n", ic.Foreground)
+			fmt.Fprintf(progress.Stderr, "asuka: icon foreground %s has no transparency: the launcher shows it as a square, its background unseen\n", ic.Foreground)
 		}
 	}
 	if ic.Background != "" && !ic.backgroundColor() {
@@ -67,7 +69,7 @@ func androidIcon(ic iconConfig, res, name string) error {
 			return err
 		}
 		if !hasTransparency(mono) {
-			fmt.Fprintf(os.Stderr, "asuka: icon monochrome %s has no transparency: a themed icon is its alpha, so it shows as a square\n", ic.Monochrome)
+			fmt.Fprintf(progress.Stderr, "asuka: icon monochrome %s has no transparency: a themed icon is its alpha, so it shows as a square\n", ic.Monochrome)
 		}
 	}
 	for _, d := range androidDensities {

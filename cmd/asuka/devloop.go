@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/dap"
 	"github.com/egoist/asuka/internal/devserver"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/target"
 )
@@ -119,7 +120,7 @@ func newDevLoop(app *asukaApp, addr string) (*devLoop, error) {
 	// where an error was thrown from, and the debugger and the
 	// inspector's editor links open.
 	appbuild.Debug = true
-	d := &devLoop{app: app, out: os.Stdout, platform: app.platform.Or(), loaded: map[*devserver.Player]bool{}, reloads: make(chan devReload, 16),
+	d := &devLoop{app: app, out: progress.Stdout, platform: app.platform.Or(), loaded: map[*devserver.Player]bool{}, reloads: make(chan devReload, 16),
 		firstLoad: make(chan struct{}), playerErr: make(chan string, 1), inspector: newInspector(), automation: newAutomation(),
 		mods: map[target.Platform]*bytecode.Module{}, profiles: newDevProfiles()}
 	d.inspector.profiles = d.profiles
@@ -150,9 +151,9 @@ func newDevLoop(app *asukaApp, addr string) (*devLoop, error) {
 			// what it writes and writes it where it went:
 			// core/src/abi/dev.c).
 			if !desktopPlayer(p.Info) {
-				w := os.Stdout
+				w := progress.Stdout
 				if stderr {
-					w = os.Stderr
+					w = progress.Stderr
 				}
 				w.Write(text)
 			}
@@ -163,7 +164,7 @@ func newDevLoop(app *asukaApp, addr string) (*devLoop, error) {
 		},
 		Error: func(p *devserver.Player, text []byte) {
 			msg := strings.TrimSpace(string(text))
-			fmt.Fprintf(os.Stderr, "asuka: the player: %s\n", msg)
+			fmt.Fprintf(progress.Stderr, "asuka: the player: %s\n", msg)
 			d.notePlayerErr(msg)
 		},
 		Uncaught: func(p *devserver.Player, u devserver.Uncaught) {
@@ -320,7 +321,7 @@ func (d *devLoop) uncaught(u devserver.Uncaught) (source, details string) {
 			b.WriteString("    " + l + "\n")
 		}
 	}
-	os.Stderr.WriteString(b.String())
+	io.WriteString(progress.Stderr, b.String())
 	return source, details
 }
 
@@ -427,7 +428,7 @@ func (d *devLoop) compile() bool {
 		}
 	}()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "asuka:", err)
+		fmt.Fprintln(progress.Stderr, "asuka:", err)
 		failure := buildFailure(d.app.dir, diags, err)
 		d.srv.Fail(d.platform, failure)
 		d.srv.Fail("", failure)
@@ -527,7 +528,7 @@ func (d *devLoop) compileFor(platform target.Platform) {
 func (d *devLoop) compileOther(platform target.Platform, shown map[string]bool) {
 	m, diags, err := d.app.compileShown(platform, shown)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "asuka: for %s: %v\n", platform.Title(), err)
+		fmt.Fprintf(progress.Stderr, "asuka: for %s: %v\n", platform.Title(), err)
 		d.srv.Fail(platform, buildFailure(d.app.dir, diags, err))
 		return
 	}
@@ -684,7 +685,7 @@ func (d *devLoop) run(p devPlayer, stop <-chan os.Signal, once bool) error {
 			if proj {
 				fmt.Fprintln(d.out, "asuka: the app's settings, assets or native code changed: building the player again")
 				if cfg, err := loadConfig(d.app.dir); err != nil {
-					fmt.Fprintln(os.Stderr, "asuka:", err)
+					fmt.Fprintln(progress.Stderr, "asuka:", err)
 					continue
 				} else {
 					d.app.cfg, d.app.bundleID = cfg, cfg.ID
@@ -697,7 +698,7 @@ func (d *devLoop) run(p devPlayer, stop <-chan os.Signal, once bool) error {
 				d.app.refresh()
 				watchEmbeds(w, d.app.used())
 				if err := d.launch(p); err != nil {
-					fmt.Fprintln(os.Stderr, "asuka:", err)
+					fmt.Fprintln(progress.Stderr, "asuka:", err)
 				}
 				if p.done != nil {
 					done = p.done()
@@ -710,7 +711,7 @@ func (d *devLoop) run(p devPlayer, stop <-chan os.Signal, once bool) error {
 				watchEmbeds(w, d.app.used())
 				if d.isStale() {
 					if err := d.launch(p); err != nil {
-						fmt.Fprintln(os.Stderr, "asuka:", err)
+						fmt.Fprintln(progress.Stderr, "asuka:", err)
 					}
 					if p.done != nil {
 						done = p.done()

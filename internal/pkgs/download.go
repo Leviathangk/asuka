@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // CDownload is a [c.download.<name>] table: an archive the C builds
@@ -110,7 +111,7 @@ func (d CDownload) Fetch() error {
 		ccache.Touch(dir)
 		return nil
 	}
-	fmt.Fprintf(os.Stderr, "asuka: downloading %s (once)\n", d.URL)
+	fmt.Fprintf(progress.Stderr, "asuka: downloading %s (once)\n", d.URL)
 	data, err := download(d.URL)
 	if err != nil {
 		return err

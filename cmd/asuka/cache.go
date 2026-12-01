@@ -2,19 +2,19 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/egoist/asuka/internal/cachedir"
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // cmdCache is asuka cache: the build cache's size and hits (stats), or
 // everything in it removed (clean).
 func cmdCache(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(os.Stderr, `usage:
+		fmt.Fprint(progress.Stderr, `usage:
   asuka cache stats    the build cache's size, its cap and its hits and misses
   asuka cache clean    remove everything in the build cache
 
@@ -31,12 +31,12 @@ ASUKA_CACHE_MAX (10G by default; 0 for none). ASUKA_CACHE moves it.
 	case "stats":
 		size, entries := ccache.Size()
 		max := ccache.Max()
-		fmt.Printf("cache:   %s\n", cachedir.Root())
+		fmt.Fprintf(progress.Stdout, "cache:   %s\n", cachedir.Root())
 		cap := "none (ASUKA_CACHE_MAX=0)"
 		if max > 0 {
 			cap = formatSize(max)
 		}
-		fmt.Printf("size:    %s in %d entries (cap %s)\n", formatSize(size), entries, cap)
+		fmt.Fprintf(progress.Stdout, "size:    %s in %d entries (cap %s)\n", formatSize(size), entries, cap)
 		c := ccache.ReadCounts()
 		kinds := map[string]bool{}
 		for k := range c.Hits {
@@ -52,7 +52,7 @@ ASUKA_CACHE_MAX (10G by default; 0 for none). ASUKA_CACHE moves it.
 		}
 		sort.Strings(ks)
 		if len(ks) == 0 {
-			fmt.Println("hits:    none yet")
+			fmt.Fprintln(progress.Stdout, "hits:    none yet")
 		}
 		for _, k := range ks {
 			h, m := c.Hits[k], c.Misses[k]
@@ -64,14 +64,14 @@ ASUKA_CACHE_MAX (10G by default; 0 for none). ASUKA_CACHE moves it.
 			if name == "" {
 				name = k
 			}
-			fmt.Printf("%-18s %d hits, %d misses (%.0f%%)\n", name+":", h, m, rate)
+			fmt.Fprintf(progress.Stdout, "%-18s %d hits, %d misses (%.0f%%)\n", name+":", h, m, rate)
 		}
-		fmt.Printf("since:   %s\n", c.Since.Local().Format("2006-01-02 15:04"))
+		fmt.Fprintf(progress.Stdout, "since:   %s\n", c.Since.Local().Format("2006-01-02 15:04"))
 		return nil
 	case "clean":
 		freed, err := ccache.Clean()
 		ccache.ResetCounts()
-		fmt.Printf("asuka: removed %s from %s\n", formatSize(freed), cachedir.Root())
+		fmt.Fprintf(progress.Stdout, "asuka: removed %s from %s\n", formatSize(freed), cachedir.Root())
 		return err
 	}
 	return fmt.Errorf("asuka cache: unknown command %q (stats, clean)", strings.Join(args, " "))

@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // platform/analytics' settings: Firebase's files (GoogleService-Info.plist
@@ -245,6 +247,6 @@ func warnAnalytics(app *asukaApp, platform string) {
 		}
 	}
 	if missing != "" {
-		fmt.Fprintf(os.Stderr, "asuka: platform/analytics sends nothing on %s: asuka.toml has no %s\n", platform, missing)
+		fmt.Fprintf(progress.Stderr, "asuka: platform/analytics sends nothing on %s: asuka.toml has no %s\n", platform, missing)
 	}
 }

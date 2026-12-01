@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/egoist/asuka/internal/devserver"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/check"
 	"github.com/egoist/asuka/lang/compile"
 	"github.com/egoist/asuka/lang/diag"
@@ -223,7 +224,7 @@ func (d *devLoop) sendPreviews(keys map[string]bool, apps bool) {
 			d.prev.mu.Unlock()
 			return nil
 		}
-		fmt.Fprintf(os.Stderr, "asuka: the preview %q doesn't compile:\n%v\n", sel.Name, b.err)
+		fmt.Fprintf(progress.Stderr, "asuka: the preview %q doesn't compile:\n%v\n", sel.Name, b.err)
 		return nil
 	}
 	d.compiling.Lock()
@@ -350,7 +351,7 @@ func previewDiags(dir string, diags []check.Diagnostic) error {
 func (d *devLoop) printPreviews() {
 	list, err := d.previews()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "asuka:", err)
+		fmt.Fprintln(progress.Stderr, "asuka:", err)
 		return
 	}
 	d.prev.mu.Lock()
@@ -387,7 +388,7 @@ func (d *devLoop) previewKey(k byte) {
 	if list == nil {
 		var err error
 		if list, err = d.previews(); err != nil {
-			fmt.Fprintln(os.Stderr, "asuka:", err)
+			fmt.Fprintln(progress.Stderr, "asuka:", err)
 			return
 		}
 	}

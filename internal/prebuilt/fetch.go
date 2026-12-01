@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // DefaultURL is where a release's archives are: its GitHub release's
@@ -106,17 +107,23 @@ func Fetch(p Package) (string, error) {
 	if p.Size > 0 {
 		size = ", " + formatSize(p.Size)
 	}
-	fmt.Fprintf(os.Stderr, "asuka: fetching %s (once%s) from %s\n", p.Asset, size, src)
+	progress.Printf("asuka: fetching %s (once%s) from %s\n", p.Asset, size, src)
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return "", err
 	}
 	archive := ccache.TmpName(dir + ".tar.gz")
 	defer os.Remove(archive)
-	if err := download(p, archive); err != nil {
+	task := progress.StartBytes("fetching "+p.Asset, p.Size)
+	err := download(p, archive, task)
+	task.End()
+	if err != nil {
 		return "", fmt.Errorf("prebuilt: %s from %s: %w", p.Asset, src, err)
 	}
 	tmp := ccache.TmpName(dir)
-	if err := unpackFile(archive, tmp); err != nil {
+	task = progress.Start("unpacking "+p.Asset, 0)
+	err = unpackFile(archive, tmp)
+	task.End()
+	if err != nil {
 		os.RemoveAll(tmp)
 		return "", fmt.Errorf("prebuilt: %s: %v", p.Asset, err)
 	}
@@ -137,7 +144,7 @@ var ErrChecksum = errors.New("the archive isn't the one this asuka was released 
 // download writes p's archive to file, checked against p.SHA256; a
 // download that fails part way, or that a server refuses for a while
 // (5xx, 429), is tried again, three times in all.
-func download(p Package, file string) error {
+func download(p Package, file string, task *progress.Node) error {
 	src, local := Source(p)
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -146,9 +153,9 @@ func download(p Package, file string) error {
 		}
 		var retry bool
 		if local {
-			err = copyChecked(file, p.SHA256, func() (io.ReadCloser, error) { return os.Open(src) })
+			err = copyChecked(file, p.SHA256, task, func() (io.ReadCloser, error) { return os.Open(src) })
 		} else {
-			retry, err = getChecked(src, file, p.SHA256)
+			retry, err = getChecked(src, file, p.SHA256, task)
 		}
 		if err == nil || !retry {
 			return err
@@ -171,7 +178,7 @@ var idle = 60 * time.Second
 
 // getChecked downloads u to file, checked; retry is whether trying again
 // may help.
-func getChecked(u, file, sha string) (retry bool, err error) {
+func getChecked(u, file, sha string, task *progress.Node) (retry bool, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
@@ -194,7 +201,7 @@ func getChecked(u, file, sha string) (retry bool, err error) {
 		retry := resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests
 		return retry, fmt.Errorf("GET %s: %s", u, resp.Status)
 	}
-	err = copyChecked(file, sha, func() (io.ReadCloser, error) {
+	err = copyChecked(file, sha, task, func() (io.ReadCloser, error) {
 		return io.NopCloser(&idleReader{r: resp.Body, timer: timer}), nil
 	})
 	return err != nil && !errors.Is(err, ErrChecksum), err
@@ -215,19 +222,21 @@ func (r *idleReader) Read(b []byte) (int, error) {
 }
 
 // copyChecked writes what open reads to file, which is removed unless
-// its SHA-256 is sha.
-func copyChecked(file, sha string, open func() (io.ReadCloser, error)) error {
+// its SHA-256 is sha, counting its bytes on task (from 0: a try again
+// starts over).
+func copyChecked(file, sha string, task *progress.Node, open func() (io.ReadCloser, error)) error {
 	r, err := open()
 	if err != nil {
 		return err
 	}
 	defer r.Close()
+	task.Reset()
 	f, err := os.Create(file)
 	if err != nil {
 		return err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), r)
+	_, err = io.Copy(io.MultiWriter(f, h, counter{task}), r)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -238,6 +247,14 @@ func copyChecked(file, sha string, open func() (io.ReadCloser, error)) error {
 		os.Remove(file)
 	}
 	return err
+}
+
+// counter counts what's written on a task.
+type counter struct{ task *progress.Node }
+
+func (c counter) Write(b []byte) (int, error) {
+	c.task.Add(int64(len(b)))
+	return len(b), nil
 }
 
 func unpackFile(archive, dir string) error {

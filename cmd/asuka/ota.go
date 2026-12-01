@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/distpkg"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/target"
@@ -308,7 +309,7 @@ func writeOTAUpdate(app *asukaApp, platform, out string) (file, manifest string,
 	if err := os.WriteFile(manifest, append(js, '\n'), 0o644); err != nil {
 		return "", "", err
 	}
-	fmt.Printf("asuka: %s: an update of %s's code for its %s builds of fingerprint %s (%s), and its manifest %s\n",
+	fmt.Fprintf(progress.Stdout, "asuka: %s: an update of %s's code for its %s builds of fingerprint %s (%s), and its manifest %s\n",
 		file, version, platform, fp[:16], formatBytes(size), filepath.Base(manifest))
 	return file, manifest, nil
 }

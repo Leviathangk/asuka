@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/devserver"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // asuka dev's performance tools: the overlay each player shows over the
@@ -164,12 +165,12 @@ func (d *devLoop) gotProfile(key, name string, data []byte) {
 	}
 	p, err := devserver.DecodeProfile(data)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "asuka:", err)
+		fmt.Fprintln(progress.Stderr, "asuka:", err)
 		return
 	}
 	trace, err := p.ChromeTrace(name)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "asuka:", err)
+		fmt.Fprintln(progress.Stderr, "asuka:", err)
 		return
 	}
 	path, err := filepath.Abs(profileFileName(name, time.Now()))
@@ -177,7 +178,7 @@ func (d *devLoop) gotProfile(key, name string, data []byte) {
 		err = os.WriteFile(path, trace, 0o644)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "asuka: saving the profile:", err)
+		fmt.Fprintln(progress.Stderr, "asuka: saving the profile:", err)
 		return
 	}
 	fmt.Fprintf(d.out, "asuka: %s's profile: %s\n", name, path)

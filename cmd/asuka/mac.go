@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/asuka/internal/appconfig"
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/distpkg"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 	"github.com/egoist/asuka/lang/target"
 )
@@ -62,7 +63,7 @@ func macTarget(arch string) string { return "darwin-" + arch }
 func macRunner(verbose bool) func(dir string, env []string, cmd string, args ...string) error {
 	return func(dir string, env []string, cmd string, args ...string) error {
 		if verbose {
-			fmt.Println("+", cmd, strings.Join(args, " "))
+			fmt.Fprintln(progress.Stdout, "+", cmd, strings.Join(args, " "))
 		}
 		c := exec.Command(cmd, args...)
 		c.Dir = dir
@@ -70,7 +71,7 @@ func macRunner(verbose bool) func(dir string, env []string, cmd string, args ...
 		// archive's members), as Xcode has them: a build's bytes are the
 		// same whenever its objects were made (repro.go).
 		c.Env = append(append(os.Environ(), "ZERO_AR_DATE=1"), env...)
-		out, err := c.CombinedOutput()
+		out, err := toolOutput(c, nil)
 		if err != nil {
 			return fmt.Errorf("%s failed: %v\n%s", cmd, err, out)
 		}
@@ -362,7 +363,7 @@ func buildMac(app *asukaApp, o *buildOptions) error {
 			return err
 		}
 	}
-	fmt.Printf("asuka: %s\n", bundle)
+	fmt.Fprintf(progress.Stdout, "asuka: %s\n", bundle)
 	if !o.appStore {
 		pkgs, err := packagesFor(o, app.cfg.Mac.Packages, macPackages, "mac")
 		if err != nil {
@@ -384,7 +385,7 @@ func buildMac(app *asukaApp, o *buildOptions) error {
 			if err := run(dir, []string{"TZ=UTC"}, "ditto", "-c", "-k", "--keepParent", bundle, zip); err != nil {
 				return err
 			}
-			fmt.Printf("asuka: %s\n", zip)
+			fmt.Fprintf(progress.Stdout, "asuka: %s\n", zip)
 		}
 		if pkgs[pkgDMG] {
 			dmg := releaseFile(app, o, "darwin", arch, ".dmg")
@@ -396,7 +397,7 @@ func buildMac(app *asukaApp, o *buildOptions) error {
 					return err
 				}
 			}
-			fmt.Printf("asuka: %s, a disk image: the app and the Applications folder, to drag it to\n", dmg)
+			fmt.Fprintf(progress.Stdout, "asuka: %s, a disk image: the app and the Applications folder, to drag it to\n", dmg)
 		}
 	}
 	if !o.appStore {
@@ -411,14 +412,14 @@ func buildMac(app *asukaApp, o *buildOptions) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("asuka: %s (upload it with Transporter, or xcrun altool --upload-package)\n", pkg)
+		fmt.Fprintf(progress.Stdout, "asuka: %s (upload it with Transporter, or xcrun altool --upload-package)\n", pkg)
 		return nil
 	}
 	if identity == "-" {
 		if prof != nil {
-			fmt.Println("asuka: signed ad hoc, with the profile's entitlements: macOS opens it only signed with a certificate the profile allows (--sign)")
+			fmt.Fprintln(progress.Stdout, "asuka: signed ad hoc, with the profile's entitlements: macOS opens it only signed with a certificate the profile allows (--sign)")
 		} else {
-			fmt.Println("asuka: signed ad hoc; to distribute it, sign with --sign \"Developer ID Application: ...\" and --notarize")
+			fmt.Fprintln(progress.Stdout, "asuka: signed ad hoc; to distribute it, sign with --sign \"Developer ID Application: ...\" and --notarize")
 		}
 	}
 	return nil
@@ -455,7 +456,7 @@ func macSigning(cfg *appConfig, o *buildOptions) (*macProfile, string, error) {
 			return nil, "", err
 		}
 		// None installed: the app builds, without what needs one.
-		fmt.Printf("asuka: %s won't work on the Mac without a provisioning profile: %v (or set ASUKA_MAC_PROFILE, or asuka.toml's mac.profile)\n",
+		fmt.Fprintf(progress.Stdout, "asuka: %s won't work on the Mac without a provisioning profile: %v (or set ASUKA_MAC_PROFILE, or asuka.toml's mac.profile)\n",
 			strings.Join(needs, ", "), err)
 		identity := o.sign
 		if identity == "" {
@@ -471,7 +472,7 @@ func macSigning(cfg *appConfig, o *buildOptions) (*macProfile, string, error) {
 	if !prof.signed {
 		note = ", not signed by Apple"
 	}
-	fmt.Printf("asuka: provisioning profile %q (%s, team %s%s), signing as %s\n", prof.name, prof.kind, prof.team, note, name)
+	fmt.Fprintf(progress.Stdout, "asuka: provisioning profile %q (%s, team %s%s), signing as %s\n", prof.name, prof.kind, prof.team, note, name)
 	return prof, identity, nil
 }
 
@@ -488,7 +489,7 @@ func macPackage(app *asukaApp, bundle string, prof *macProfile, identity, pkg st
 		}
 		args = append(args, "--sign", installer)
 	} else {
-		fmt.Println("asuka: the .pkg isn't signed (the profile isn't Apple's): App Store Connect won't take it")
+		fmt.Fprintln(progress.Stdout, "asuka: the .pkg isn't signed (the profile isn't Apple's): App Store Connect won't take it")
 	}
 	if err := run(filepath.Dir(bundle), nil, "productbuild", append(args, pkg)...); err != nil {
 		return "", err
@@ -516,10 +517,10 @@ func notarize(work, bundle, profile string, verbose bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: notarizing %s (Apple's notary service; usually a few minutes)...\n", filepath.Base(bundle))
+	fmt.Fprintf(progress.Stdout, "asuka: notarizing %s (Apple's notary service; usually a few minutes)...\n", filepath.Base(bundle))
 	args := append([]string{"notarytool", "submit", submit, "--wait", "--output-format", "json"}, creds...)
 	if verbose {
-		fmt.Println("+ xcrun", strings.Join(redacted(args), " "))
+		fmt.Fprintln(progress.Stdout, "+ xcrun", strings.Join(redacted(args), " "))
 	}
 	out, err := exec.Command("xcrun", args...).Output()
 	id, status := notaryResult(out)
@@ -537,7 +538,7 @@ func notarize(work, bundle, profile string, verbose bool) error {
 	if out, err := exec.Command("xcrun", "stapler", "staple", bundle).CombinedOutput(); err != nil {
 		return fmt.Errorf("xcrun stapler staple failed: %v\n%s", err, out)
 	}
-	fmt.Println("asuka: notarized, and the ticket stapled")
+	fmt.Fprintln(progress.Stdout, "asuka: notarized, and the ticket stapled")
 	return nil
 }
 

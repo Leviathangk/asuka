@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/egoist/asuka/internal/appbuild"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/compile"
 	"github.com/egoist/asuka/lang/diag"
 	"github.com/egoist/asuka/lang/target"
@@ -50,9 +51,9 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	w := io.Writer(os.Stderr)
+	w := progress.Stderr
 	if jsonOut {
-		w = os.Stdout
+		w = progress.Stdout
 	}
 	if printPlatformDiags(w, res, jsonOut) {
 		return errReported
@@ -104,13 +105,13 @@ func runModule(res *compile.Result, test bool, pattern string, verbose bool, hid
 		case line == "ok "+hide && hide != "":
 		case strings.HasPrefix(line, "ok "):
 			if verbose {
-				fmt.Println(line)
+				fmt.Fprintln(progress.Stdout, line)
 			}
 		case strings.HasPrefix(line, "FAIL "):
 			failed = true
-			fmt.Println(line)
+			fmt.Fprintln(progress.Stdout, line)
 		case line != "":
-			fmt.Println(line)
+			fmt.Fprintln(progress.Stdout, line)
 		}
 	}
 	if err != nil || failed {
@@ -120,7 +121,7 @@ func runModule(res *compile.Result, test bool, pattern string, verbose bool, hid
 		return errReported
 	}
 	if !verbose && hide == "" {
-		fmt.Printf("ok (%d tests)\n", countTests(res, pattern))
+		fmt.Fprintf(progress.Stdout, "ok (%d tests)\n", countTests(res, pattern))
 	}
 	return nil
 }

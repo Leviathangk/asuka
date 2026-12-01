@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/target"
 )
 
@@ -55,7 +56,7 @@ func buildAndroid(app *asukaApp, o *buildOptions) error {
 then name it in asuka.toml's [android] (keystore = "upload.jks", keyAlias = "upload")
 and give its password in ASUKA_KEYSTORE_PASSWORD (and ASUKA_KEY_PASSWORD if the key's differs)`)
 	}
-	fmt.Printf("asuka: building %s %s (%d) for %s\n", cfg.Name, cfg.Version, cfg.Build, system)
+	fmt.Fprintf(progress.Stdout, "asuka: building %s %s (%d) for %s\n", cfg.Name, cfg.Version, cfg.Build, system)
 
 	jni, err := buildAndroidLibs(app, tc, work, platform)
 	if err != nil {
@@ -71,7 +72,7 @@ and give its password in ASUKA_KEYSTORE_PASSWORD (and ASUKA_KEY_PASSWORD if the 
 		}
 		icon = "@mipmap/ic_launcher"
 	} else {
-		fmt.Println("asuka: no icon in asuka.toml; Google Play needs one (512×512 or larger PNG)")
+		fmt.Fprintln(progress.Stdout, "asuka: no icon in asuka.toml; Google Play needs one (512×512 or larger PNG)")
 	}
 	if _, err := androidRes(cfg, res); err != nil {
 		return err
@@ -112,7 +113,7 @@ and give its password in ASUKA_KEYSTORE_PASSWORD (and ASUKA_KEY_PASSWORD if the 
 	if assets := filepath.Join(app.dir, "assets"); exists(assets) {
 		args = append(args, "-PasukaAssets="+assets)
 	}
-	fmt.Println("asuka: building with Gradle")
+	fmt.Fprintln(progress.Stdout, "asuka: building with Gradle")
 	if err := tc.gradleEnv(src, secrets, args...); err != nil {
 		return err
 	}
@@ -150,13 +151,13 @@ and give its password in ASUKA_KEYSTORE_PASSWORD (and ASUKA_KEY_PASSWORD if the 
 		if err := os.WriteFile(to, data, 0o644); err != nil {
 			return err
 		}
-		fmt.Println("asuka:", to)
+		fmt.Fprintln(progress.Stdout, "asuka:", to)
 	}
 	if o.apk {
-		fmt.Printf("asuka: built in %.0fs; adb install installs it\n", time.Since(start).Seconds())
+		fmt.Fprintf(progress.Stdout, "asuka: built in %.0fs; adb install installs it\n", time.Since(start).Seconds())
 		return nil
 	}
-	fmt.Printf("asuka: built in %.0fs; asuka publish --target %s builds and uploads it to Google Play\n", time.Since(start).Seconds(), platform)
+	fmt.Fprintf(progress.Stdout, "asuka: built in %.0fs; asuka publish --target %s builds and uploads it to Google Play\n", time.Since(start).Seconds(), platform)
 	return nil
 }
 

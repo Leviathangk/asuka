@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // An AppImage is the AppImage runtime (type 2: a static ELF that mounts
@@ -60,7 +61,7 @@ func Runtime(goarch string) ([]byte, error) {
 		return b, nil
 	}
 	u := RuntimeURL(goarch)
-	fmt.Fprintf(os.Stderr, "asuka: downloading the AppImage runtime %s (once): %s\n", RuntimeRelease, u)
+	fmt.Fprintf(progress.Stderr, "asuka: downloading the AppImage runtime %s (once): %s\n", RuntimeRelease, u)
 	b, err := fetch(u)
 	if err != nil {
 		return nil, fmt.Errorf("the AppImage runtime: %w (offline, set ASUKA_APPIMAGE_RUNTIME to a runtime-%s downloaded from %s)", err, runtimeArch[goarch], u)

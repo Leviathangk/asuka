@@ -16,7 +16,8 @@ import (
 // Units are the C a release of the CLI prebuilds for t (internal/
 // prebuilt), each a static library per configuration: the core's and the
 // std and sdk packages' own C (their [c]: platform/sqlite's SQLite)
-// everywhere; on the Mac, the C its host shares with the desktops'; on
+// everywhere; on the desktops, asuka-run's (cbuild.RunnerUnit); on the
+// Mac, the C its host shares with the desktops'; on
 // Linux and Windows, the host's, the native registry's and every std and
 // sdk package's desktop C.
 func Units(t cbuild.Target) ([]cbuild.Unit, error) {
@@ -31,6 +32,12 @@ func Units(t cbuild.Target) ([]cbuild.Unit, error) {
 			return nil, err
 		}
 		units = append(units, u)
+	}
+	switch t.OS {
+	case "darwin", "linux", "windows":
+		// The computers the CLI runs on: asuka run's and asuka test's
+		// asuka-run, the fake host and the runner beside the core.
+		units = append(units, cbuild.RunnerUnit(core))
 	}
 	switch t.OS {
 	case "darwin":

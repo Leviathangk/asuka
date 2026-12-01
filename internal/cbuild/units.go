@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/asuka/internal/ccache"
 	"github.com/egoist/asuka/internal/prebuilt"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // Unit is C built into one static library per target and configuration
@@ -176,12 +177,20 @@ func (tc *Toolchain) BuildUnit(u Unit, debug bool) (string, error) {
 	if debug && len(u.Hot) > 0 {
 		srcs, hot = splitHot(u.Sources, u.Hot)
 	}
-	objs, err := tc.CC.CompileCached(srcs, flags)
+	n := 0
+	for _, s := range u.Sources {
+		if strings.HasSuffix(s, ".c") {
+			n++
+		}
+	}
+	task := progress.Start(fmt.Sprintf("compiling %s (%s, %s)", u.Name, Config(debug), tc.Target), int64(n))
+	defer task.End()
+	objs, err := tc.CC.compileCached(srcs, flags, task)
 	if err != nil {
 		return "", fmt.Errorf("cbuild: %s for %s: %v", u.Name, tc.Target, err)
 	}
 	if len(hot) > 0 {
-		more, err := tc.CC.CompileCached(hot, append(append([]string{}, flags...), HotFlags...))
+		more, err := tc.CC.compileCached(hot, append(append([]string{}, flags...), HotFlags...), task)
 		if err != nil {
 			return "", fmt.Errorf("cbuild: %s for %s: %v", u.Name, tc.Target, err)
 		}
@@ -333,6 +342,7 @@ func (tc *Toolchain) link(objs []string, as []archiveRef, ld []string, out strin
 	}
 	defer os.RemoveAll(dir) // with lld's PDB beside a Windows executable, which nothing reads
 	tmp := filepath.Join(dir, filepath.Base(out))
+	defer progress.Start("linking "+filepath.Base(out), 0).End()
 	if err := tc.CC.Link(args, tmp, append(append([]string{}, ld...), tc.reproLink()...)); err != nil {
 		return err
 	}

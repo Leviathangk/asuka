@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/egoist/asuka/internal/gpgsign"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 )
 
@@ -214,13 +215,13 @@ func publishGitHub(u *updatesConfig, version, notes string, files, manifests []s
 		if err := gh(args...); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: made the draft release %s of %s\n", tag, repo)
+		fmt.Fprintf(progress.Stdout, "asuka: made the draft release %s of %s\n", tag, repo)
 	}
 	for _, batch := range [][]string{files, manifests} {
 		if err := gh(append([]string{"release", "upload", tag, "--repo", repo, "--clobber"}, batch...)...); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: uploaded %s\n", names(batch))
+		fmt.Fprintf(progress.Stdout, "asuka: uploaded %s\n", names(batch))
 	}
 	edit := []string{"release", "edit", tag, "--repo", repo, "--draft=false"}
 	if iupdate.Channel(version) != "" {
@@ -230,13 +231,13 @@ func publishGitHub(u *updatesConfig, version, notes string, files, manifests []s
 		edit = append(edit, "--latest=false")
 	}
 	if draft {
-		fmt.Printf("asuka: uploaded to the draft release %s of %s; publish it once every platform is there:\n  gh %s\n", tag, repo, strings.Join(edit, " "))
+		fmt.Fprintf(progress.Stdout, "asuka: uploaded to the draft release %s of %s; publish it once every platform is there:\n  gh %s\n", tag, repo, strings.Join(edit, " "))
 		return nil
 	}
 	if err := gh(edit...); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: published the release %s of %s: installed apps update to it\n", tag, repo)
+	fmt.Fprintf(progress.Stdout, "asuka: published the release %s of %s: installed apps update to it\n", tag, repo)
 	return nil
 }
 
@@ -254,9 +255,9 @@ func publishS3(bucket *s3Client, u *updatesConfig, files, manifests []string) er
 		if err := bucket.put(bucket.key(name), f, header); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: uploaded %s\n", name)
+		fmt.Fprintf(progress.Stdout, "asuka: uploaded %s\n", name)
 	}
-	fmt.Printf("asuka: uploaded to s3://%s/%s, which %s serves: installed apps update to it\n", bucket.bucket, bucket.prefix, u.URL)
+	fmt.Fprintf(progress.Stdout, "asuka: uploaded to s3://%s/%s, which %s serves: installed apps update to it\n", bucket.bucket, bucket.prefix, u.URL)
 	return nil
 }
 

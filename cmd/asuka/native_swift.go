@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/sdk"
 	"github.com/egoist/asuka/std"
 )
@@ -210,7 +211,7 @@ func (b *swiftBuild) build() (*swiftPackageOutput, error) {
 	// What an earlier build made goes, so what's there is this build's
 	// (what it didn't change, it makes again from what it kept).
 	os.RemoveAll(products)
-	fmt.Println("asuka: building the app's Swift with its native packages' (xcodebuild)")
+	fmt.Fprintln(progress.Stdout, "asuka: building the app's Swift with its native packages' (xcodebuild)")
 	err = b.run(filepath.Join(b.dir, "root"), nil, "xcodebuild", "-scheme", "AsukaApp", "-destination", dest,
 		"-derivedDataPath", derived, "-configuration", config, "ARCHS="+b.arch, "ONLY_ACTIVE_ARCH=NO",
 		"-skipPackagePluginValidation", "-skipMacroValidation", "-quiet", "build")

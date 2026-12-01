@@ -12,6 +12,7 @@ import (
 	"text/template"
 
 	"github.com/egoist/asuka/internal/guide"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/internal/toml"
 	tpl "github.com/egoist/asuka/template"
 )
@@ -87,7 +88,7 @@ apps import is asuka pkg new.`
 	if err := os.WriteFile(filepath.Join(abs, "AGENTS.md"), []byte(guide.AgentsMD(guide.App)), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: made %s\n\n  cd %s\n  asuka dev --target ios    # or android, web; on macOS, Windows or Linux, asuka dev runs it on this computer\n  asuka test                  # its test blocks\n", dir, dir)
+	fmt.Fprintf(progress.Stdout, "asuka: made %s\n\n  cd %s\n  asuka dev --target ios    # or android, web; on macOS, Windows or Linux, asuka dev runs it on this computer\n  asuka test                  # its test blocks\n", dir, dir)
 	return nil
 }
 
@@ -123,6 +124,6 @@ test "greets whom it's given" {
 			return err
 		}
 	}
-	fmt.Printf("asuka: made %s\n\n  cd %s\n  asuka run -- Ada   # run it, with its arguments\n  asuka test         # its test blocks\n  asuka build        # an executable in dist/\n", dir, dir)
+	fmt.Fprintf(progress.Stdout, "asuka: made %s\n\n  cd %s\n  asuka run -- Ada   # run it, with its arguments\n  asuka test         # its test blocks\n  asuka build        # an executable in dist/\n", dir, dir)
 	return nil
 }

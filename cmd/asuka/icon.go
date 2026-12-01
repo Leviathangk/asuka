@@ -9,6 +9,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // loadIcon reads a square PNG icon.
@@ -27,7 +29,7 @@ func loadIcon(path string) (*image.NRGBA, error) {
 		return nil, fmt.Errorf("icon %s is %d×%d: it should be square (1024×1024)", path, b.Dx(), b.Dy())
 	}
 	if b.Dx() < 512 {
-		fmt.Printf("asuka: icon %s is %d×%d; 1024×1024 looks sharp everywhere\n", path, b.Dx(), b.Dy())
+		fmt.Fprintf(progress.Stdout, "asuka: icon %s is %d×%d; 1024×1024 looks sharp everywhere\n", path, b.Dx(), b.Dy())
 	}
 	n := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	draw.Draw(n, n.Bounds(), img, b.Min, draw.Src)

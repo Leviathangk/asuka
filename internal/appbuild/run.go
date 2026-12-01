@@ -28,7 +28,8 @@ var (
 )
 
 // Runner is asuka-run (core/runner: the VM, the core and the fake host)
-// built for this computer, once per version of the core.
+// for this computer, linked with the core's library (the CLI's prebuilt
+// one), once per version of the core.
 func Runner() (string, error) {
 	runnerOnce.Do(func() {
 		core, err := cbuild.CoreDir()
@@ -36,7 +37,7 @@ func Runner() (string, error) {
 			runnerErr = err
 			return
 		}
-		runnerPath, runnerErr = cbuild.Runner(core, false)
+		runnerPath, runnerErr = cbuild.RunnerFor(core, cbuild.RunnerOptions{Release: ReleaseCore})
 	})
 	return runnerPath, runnerErr
 }
@@ -57,7 +58,7 @@ func RunnerFor(m *bytecode.Module, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return cbuild.RunnerFor(core, cbuild.RunnerOptions{Foreign: f, Dir: dir})
+	return cbuild.RunnerFor(core, cbuild.RunnerOptions{Foreign: f, Dir: dir, Release: ReleaseCore})
 }
 
 // TestResult is how a test block went.

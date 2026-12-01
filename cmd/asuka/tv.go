@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // TVs (docs/tv.md): Apple TV is the iOS host built with tvOS's SDK
@@ -138,7 +139,7 @@ func (c *appConfig) dropTVExtensions() {
 	c.windows = false // a TV shows one window: a Window shows nothing there
 	if len(left) > 0 && !c.tvToldDropped {
 		c.tvToldDropped = true
-		fmt.Printf("asuka: tvOS has no %s: the Apple TV app goes without\n", strings.Join(left, ", "))
+		fmt.Fprintf(progress.Stdout, "asuka: tvOS has no %s: the Apple TV app goes without\n", strings.Join(left, ", "))
 	}
 }
 
@@ -429,7 +430,7 @@ func androidTVRes(c *appConfig, res string) (bool, error) {
 		return false, nil
 	}
 	if c.Icon == "" && c.TV.Banner == "" {
-		fmt.Println("asuka: tv.android without an icon or tv.banner: the TV launcher shows the app's name alone, and Google Play wants a banner")
+		fmt.Fprintln(progress.Stdout, "asuka: tv.android without an icon or tv.banner: the TV launcher shows the app's name alone, and Google Play wants a banner")
 		return false, nil
 	}
 	img, err := c.tvFlat(320, 180, 0.6)
@@ -534,7 +535,7 @@ func pickTVSimulator(want string) (*simDevice, error) {
 		return nil, fmt.Errorf("no Apple TV simulator %q (see xcrun simctl list devices)", want)
 	}
 	if pick.State != "Booted" {
-		fmt.Printf("asuka: booting %s\n", pick.Name)
+		fmt.Fprintf(progress.Stdout, "asuka: booting %s\n", pick.Name)
 		start := time.Now()
 		if pick.State != "Booting" {
 			if out, err := exec.Command("xcrun", "simctl", "boot", pick.UDID).CombinedOutput(); err != nil && !strings.Contains(string(out), "current state: Boot") {
@@ -543,7 +544,7 @@ func pickTVSimulator(want string) (*simDevice, error) {
 		}
 		exec.Command("xcrun", "simctl", "bootstatus", pick.UDID, "-b").Run()
 		showSimulator(pick.UDID)
-		fmt.Printf("asuka: %s booted in %.1fs\n", pick.Name, time.Since(start).Seconds())
+		fmt.Fprintf(progress.Stdout, "asuka: %s booted in %.1fs\n", pick.Name, time.Since(start).Seconds())
 	}
 	return pick, nil
 }
@@ -567,7 +568,7 @@ func devTVOS(dir string, o *devOptions, stop <-chan os.Signal) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s on %s (%s)\n", app.name, sim.Name, sim.UDID)
+	fmt.Fprintf(progress.Stdout, "asuka: %s on %s (%s)\n", app.name, sim.Name, sim.UDID)
 	loop, err := newDevLoop(app, "127.0.0.1:0")
 	if err != nil {
 		return err

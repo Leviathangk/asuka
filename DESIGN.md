@@ -2307,14 +2307,21 @@ per link (`ak_link_app`, `ak_link_ffi`, `ak_link_sqlite`, which name the
 app's, the glue's and SQLite's objects so a static library's link keeps
 them). The core, the desktop hosts' C, the native registry, each std and
 sdk package's desktop C and each one's own C (its `[c]`: platform/sqlite's
-SQLite, every target's) are **units** (`cbuild.Unit`, `appbuild.Units`):
+SQLite, every target's) and, on the desktops, asuka-run's own C (the fake
+host and the runner, `cbuild.RunnerUnit`) are **units** (`cbuild.Unit`,
+`appbuild.Units`):
 one static library per target and configuration (dev: `-g -O1
 -DAK_DEBUG=1`; release: `-O2 -DNDEBUG`; then the unit's own flags), its
 key its objects' keys. A link searches them (a package's desktop C
 whole: its provider registers itself in a constructor); a static
 library (iOS, the Mac) is the core's with the build's objects and the
 std packages' C it imports added; a shared library or the web's module
-links the core's whole, its exports its roots.
+links the core's whole, its exports its roots. asuka run's and asuka
+test's asuka-run is linked as a program is, from the core's and the
+runner's units in the dev configuration (its allocation and object
+counts need assertions; `asuka run --release`: the release one's), so a
+release's CLI compiles nothing for a program's first run; the tests'
+sanitized runners still compile the core's sources.
 
 **Prebuilt, from the release.** A release builds every unit for every
 target (`asuka prebuilt build`, the release workflow; Zig, Xcode and the

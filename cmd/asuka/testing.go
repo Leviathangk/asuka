@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/asuka/internal/appbuild"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/check"
 	"github.com/egoist/asuka/lang/ir"
@@ -80,7 +81,7 @@ func inCI() bool {
 // they saw: snapshots, a fuzz's failing input, coverage.
 func (tr *testRun) runPackage(m *bytecode.Module, cov *ir.Cover, p *appbuild.Project) error {
 	if len(m.Tests) == 0 {
-		fmt.Println("asuka: no test blocks")
+		fmt.Fprintln(progress.Stdout, "asuka: no test blocks")
 		return nil
 	}
 	work, err := os.MkdirTemp("", "asuka-test-")
@@ -152,7 +153,7 @@ func (tr *testRun) runPackage(m *bytecode.Module, cov *ir.Cover, p *appbuild.Pro
 	s := &appbuild.TestSummary{}
 	if o.Only == nil || len(o.Only) > 0 {
 		var err error
-		if s, err = appbuild.RunTests(m, o, os.Stdout); err != nil {
+		if s, err = appbuild.RunTests(m, o, progress.Stdout); err != nil {
 			return err
 		}
 	}
@@ -214,10 +215,10 @@ func (tr *testRun) runPackage(m *bytecode.Module, cov *ir.Cover, p *appbuild.Pro
 		return nil
 	}
 	if nCached > 0 {
-		fmt.Printf("ok   %d %s passed (%d cached) in %.2fs\n", n, plural(n, "test", "tests"), nCached, time.Since(start).Seconds())
+		fmt.Fprintf(progress.Stdout, "ok   %d %s passed (%d cached) in %.2fs\n", n, plural(n, "test", "tests"), nCached, time.Since(start).Seconds())
 		return nil
 	}
-	fmt.Printf("ok   %d %s passed in %.2fs\n", n, plural(n, "test", "tests"), time.Since(start).Seconds())
+	fmt.Fprintf(progress.Stdout, "ok   %d %s passed in %.2fs\n", n, plural(n, "test", "tests"), time.Since(start).Seconds())
 	return nil
 }
 
@@ -226,23 +227,23 @@ func (tr *testRun) runPackage(m *bytecode.Module, cov *ir.Cover, p *appbuild.Pro
 func (tr *testRun) showCached(r appbuild.TestResult) {
 	for _, d := range r.Diags {
 		if jsonOut {
-			appbuild.WriteJSON(os.Stdout, d.Record())
+			appbuild.WriteJSON(progress.Stdout, d.Record())
 		} else {
-			fmt.Println(d.String())
+			fmt.Fprintln(progress.Stdout, d.String())
 		}
 	}
 	for _, l := range r.Output {
 		if jsonOut {
-			appbuild.WriteJSON(os.Stdout, map[string]string{"output": l})
+			appbuild.WriteJSON(progress.Stdout, map[string]string{"output": l})
 		} else {
-			fmt.Println(l)
+			fmt.Fprintln(progress.Stdout, l)
 		}
 	}
 	if jsonOut {
-		appbuild.WriteJSON(os.Stdout, r)
+		appbuild.WriteJSON(progress.Stdout, r)
 		return
 	}
-	fmt.Printf("ok   %s (cached)\n", r.Name)
+	fmt.Fprintf(progress.Stdout, "ok   %s (cached)\n", r.Name)
 }
 
 // testPosOf is where test name is declared, relative to dir.
@@ -521,23 +522,23 @@ func (tr *testRun) writeSnapshots(m *bytecode.Module, p *appbuild.Project, s *sn
 		where = append(where, rel(f))
 	}
 	if len(said) > 0 {
-		fmt.Printf("snapshots: %s (%s)\n", strings.Join(said, ", "), strings.Join(where, ", "))
+		fmt.Fprintf(progress.Stdout, "snapshots: %s (%s)\n", strings.Join(said, ", "), strings.Join(where, ", "))
 	}
 	if len(rewritten) > 0 {
 		where = where[:0]
 		for _, f := range rewritten {
 			where = append(where, rel(f))
 		}
-		fmt.Printf("snapshots: %d written in %s (%s)\n", len(inline), plural(len(inline), "its call", "their calls"), strings.Join(where, ", "))
+		fmt.Fprintf(progress.Stdout, "snapshots: %d written in %s (%s)\n", len(inline), plural(len(inline), "its call", "their calls"), strings.Join(where, ", "))
 	}
 	if n := len(obsolete); n > 0 {
-		fmt.Printf("snapshots: %d no test takes (asuka test --update removes them)\n", n)
+		fmt.Fprintf(progress.Stdout, "snapshots: %d no test takes (asuka test --update removes them)\n", n)
 	}
 	return nil
 }
 
 func writeJSONLine(v any) {
-	appbuild.WriteJSON(os.Stdout, v)
+	appbuild.WriteJSON(progress.Stdout, v)
 }
 
 // rewriteInline writes what the inline snapshots saw into their calls:
@@ -793,7 +794,7 @@ func saveFuzzed(m *bytecode.Module, dir string, s *appbuild.TestSummary) error {
 		if jsonOut {
 			writeJSONLine(map[string]any{"fuzzInput": rel, "test": r.Name})
 		} else {
-			fmt.Printf("     saved %s: asuka test runs it from now on (commit it)\n", rel)
+			fmt.Fprintf(progress.Stdout, "     saved %s: asuka test runs it from now on (commit it)\n", rel)
 		}
 	}
 	return nil
@@ -966,9 +967,9 @@ func (c *coverage) report(tr *testRun) error {
 	if jsonOut {
 		writeJSONLine(map[string]any{"coverTotal": map[string]any{"lines": map[string]int{"hit": LH, "total": LT}, "branches": map[string]int{"hit": BH, "total": BT}}})
 	} else {
-		fmt.Printf("coverage: %.1f%% of lines (%d of %d), %.1f%% of branches (%d of %d)\n", pct(LH, LT), LH, LT, pct(BH, BT), BH, BT)
+		fmt.Fprintf(progress.Stdout, "coverage: %.1f%% of lines (%d of %d), %.1f%% of branches (%d of %d)\n", pct(LH, LT), LH, LT, pct(BH, BT), BH, BT)
 		for _, r := range rows {
-			fmt.Println(r)
+			fmt.Fprintln(progress.Stdout, r)
 		}
 	}
 	if tr.lcov != "" {
@@ -976,7 +977,7 @@ func (c *coverage) report(tr *testRun) error {
 			return err
 		}
 		if !jsonOut {
-			fmt.Printf("coverage: wrote %s\n", tr.lcov)
+			fmt.Fprintf(progress.Stdout, "coverage: wrote %s\n", tr.lcov)
 		}
 	}
 	if tr.html != "" {
@@ -984,7 +985,7 @@ func (c *coverage) report(tr *testRun) error {
 			return err
 		}
 		if !jsonOut {
-			fmt.Printf("coverage: wrote %s\n", tr.html)
+			fmt.Fprintf(progress.Stdout, "coverage: wrote %s\n", tr.html)
 		}
 	}
 	return nil

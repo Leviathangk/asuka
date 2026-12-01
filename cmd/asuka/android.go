@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -20,6 +21,7 @@ import (
 	"github.com/egoist/asuka/internal/androidsdk"
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 	androidHost "github.com/egoist/asuka/platform/android"
 )
 
@@ -69,6 +71,12 @@ func newAndroidToolchainOn(sys androidsdk.System, verbose bool) (*androidToolcha
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func (t *androidToolchain) run(dir string, env []string, name string, args ...string) error {
+	return t.runLines(dir, env, nil, name, args...)
+}
+
+// runLines is run, each line the command writes given to line as it
+// comes (toolOutput).
+func (t *androidToolchain) runLines(dir string, env []string, line func(*progress.Node, string), name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
@@ -80,10 +88,13 @@ func (t *androidToolchain) run(dir string, env []string, name string, args ...st
 			}
 			shown[i] = e
 		}
-		fmt.Fprintln(os.Stderr, "+", strings.Join(append(shown, append([]string{name}, args...)...), " "))
+		fmt.Fprintln(progress.Stderr, "+", strings.Join(append(shown, append([]string{name}, args...)...), " "))
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := toolOutput(cmd, line)
 	if err != nil {
+		if line != nil {
+			out = gradleFailure(out)
+		}
 		return fmt.Errorf("%s %s failed:\n%s", filepath.Base(name), strings.Join(args[:min(len(args), 2)], " "), strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -142,7 +153,7 @@ func (t *androidToolchain) pickDevice(want string, watch bool) (string, error) {
 		}
 		return "", errors.New("no Android device or emulator: make an AVD in Android Studio's Device Manager")
 	}
-	fmt.Printf("asuka: starting emulator %s\n", avd)
+	fmt.Fprintf(progress.Stdout, "asuka: starting emulator %s\n", avd)
 	// The emulator started now: one already running is another's.
 	before := map[string]bool{}
 	for _, d := range devices() {
@@ -273,7 +284,7 @@ func (t *androidToolchain) buildAPK(app *asukaApp, work string) (apk, hash strin
 	if exists(apk) {
 		return apk, hash, nil
 	}
-	fmt.Println("asuka: building the Android app with Gradle (once; the first time downloads Gradle and Android libraries)")
+	fmt.Fprintln(progress.Stdout, "asuka: building the Android app with Gradle (once; the first time downloads Gradle and Android libraries)")
 	args := append([]string{":app:assembleDebug", "-PasukaApplicationId=" + androidPackage(app.bundleID), "-PasukaAppName=" + app.cfg.androidLabel(),
 		"-PasukaManifest=" + manifest}, extra...)
 	if err := t.gradle(src, args...); err != nil {
@@ -295,7 +306,35 @@ func (t *androidToolchain) gradleEnv(src string, extra []string, args ...string)
 		return fmt.Errorf("asuka: %s", p)
 	}
 	name, args, env := t.gradleCommand(src, extra, args)
-	return t.run(src, env, name, args...)
+	return t.runLines(src, env, gradleLine, name, args...)
+}
+
+// gradleLine follows Gradle's plain console on its task: each task it
+// runs (> Task :app:compileDebugKotlin) a step and its line, and the
+// wrapper's download of Gradle itself the first time.
+func gradleLine(task *progress.Node, l string) {
+	switch {
+	case strings.HasPrefix(l, "> Task "):
+		name, _, _ := strings.Cut(strings.TrimPrefix(l, "> Task "), " ")
+		task.Add(1)
+		task.Status(name)
+	case strings.HasPrefix(l, "Downloading http"):
+		task.Status("downloading " + path.Base(strings.TrimPrefix(l, "Downloading ")))
+	}
+}
+
+// gradleFailure is what a failed Gradle said, without its progress: the
+// tasks it ran and its summary.
+func gradleFailure(out []byte) []byte {
+	var b bytes.Buffer
+	for _, l := range strings.SplitAfter(string(out), "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "> Task ") || strings.HasSuffix(t, "actionable tasks: ") || strings.Contains(t, " actionable task") {
+			continue
+		}
+		b.WriteString(l)
+	}
+	return b.Bytes()
 }
 
 // gradleCommand is Gradle's command in src, with extra in its
@@ -311,7 +350,9 @@ func (t *androidToolchain) gradleCommand(src string, extra, args []string) (name
 	if t.javaHome != "" {
 		env = append(env, "JAVA_HOME="+t.javaHome)
 	}
-	cmdArgs = []string{"-q"}
+	// Its plain console, not -q: the tasks it runs, which asuka draws
+	// as they go (gradleLine).
+	cmdArgs = []string{"--console=plain"}
 	for _, a := range args {
 		if k, v, ok := strings.Cut(strings.TrimPrefix(a, "-P"), "="); ok && strings.HasPrefix(a, "-P") {
 			env = append(env, "ORG_GRADLE_PROJECT_"+k+"="+v)
@@ -461,7 +502,7 @@ func devAndroidOn(dir string, o *devOptions, stop <-chan os.Signal, platform str
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s on %s\n", app.name, serial)
+	fmt.Fprintf(progress.Stdout, "asuka: %s on %s\n", app.name, serial)
 	loop, err := newDevLoop(app, "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -530,7 +571,7 @@ func androidPlayer(app *asukaApp, tc *androidToolchain, work, serial string, loo
 		if err := startPlayer(); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: the player built and started in %.1fs\n", time.Since(start).Seconds())
+		fmt.Fprintf(progress.Stdout, "asuka: the player built and started in %.1fs\n", time.Since(start).Seconds())
 		return nil
 	}
 	startPlayer = func() error {
@@ -654,7 +695,7 @@ func (t *androidToolchain) deviceHash(serial, pkg, path string) string {
 func (t *androidToolchain) install(serial, pkg, apk string) error {
 	err := t.run("", nil, t.adb, "-s", serial, "install", "-r", "-d", apk)
 	if err != nil && strings.Contains(err.Error(), "INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
-		fmt.Printf("asuka: %s is installed with another signing key (a release build?): replacing it, and its data\n", pkg)
+		fmt.Fprintf(progress.Stdout, "asuka: %s is installed with another signing key (a release build?): replacing it, and its data\n", pkg)
 		t.run("", nil, t.adb, "-s", serial, "uninstall", pkg)
 		err = t.run("", nil, t.adb, "-s", serial, "install", "-r", "-d", apk)
 	}

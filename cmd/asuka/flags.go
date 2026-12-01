@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // The CLI's flags, as --long and -l: --name value or --name=value, -l
@@ -138,6 +139,17 @@ func (f *cliFlag) name(short bool) string {
 // command's arguments.
 func (fs *flagSet) parse(args []string) error {
 	fs.args = fs.args[:0]
+	if fs.lookup("quiet") == nil {
+		// Every command's: what it compiles and fetches isn't drawn.
+		var short rune = 'q'
+		if fs.lookupShort('q') != nil {
+			short = 0
+		}
+		fs.add(&cliFlag{long: "quiet", short: short, bool: true, usage: "draw no progress of what's compiled and downloaded", value: func(string) error {
+			progress.Disable()
+			return nil
+		}})
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -234,7 +246,7 @@ func (fs *flagSet) Arg(i int) string {
 func (fs *flagSet) help() {
 	w := fs.out
 	if w == nil {
-		w = os.Stdout
+		w = progress.Stdout
 	}
 	fmt.Fprintf(w, "usage: asuka %s", fs.cmd)
 	if len(fs.flags) > 0 {

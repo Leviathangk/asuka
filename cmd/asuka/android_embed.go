@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/fileurl"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // An app embedded in another (asuka build --target android --aar): the host library
@@ -31,7 +32,7 @@ func buildAndroidAAR(app *asukaApp, o *buildOptions) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: building %s %s as a library to embed\n", cfg.Name, cfg.Version)
+	fmt.Fprintf(progress.Stdout, "asuka: building %s %s as a library to embed\n", cfg.Name, cfg.Version)
 	jni, err := buildAndroidLibs(app, tc, work, platformAndroid)
 	if err != nil {
 		return err
@@ -71,7 +72,7 @@ func buildAndroidAAR(app *asukaApp, o *buildOptions) error {
 	if assets := filepath.Join(app.dir, "assets"); exists(assets) {
 		args = append(args, "-PasukaAssets="+assets)
 	}
-	fmt.Println("asuka: building with Gradle")
+	fmt.Fprintln(progress.Stdout, "asuka: building with Gradle")
 	if err := tc.gradleEnv(src, nil, args...); err != nil {
 		return err
 	}
@@ -79,18 +80,18 @@ func buildAndroidAAR(app *asukaApp, o *buildOptions) error {
 	if !exists(aar) {
 		return fmt.Errorf("no .aar at %s", aar)
 	}
-	fmt.Printf("asuka: %s in %s\n", repo, time.Since(start).Round(time.Second))
+	fmt.Fprintf(progress.Stdout, "asuka: %s in %s\n", repo, time.Since(start).Round(time.Second))
 	// A file: URL, which Gradle reads the same on every system (a Windows
 	// path in a Kotlin string would need its backslashes doubled).
 	abs, err := filepath.Abs(repo)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: in your app's Gradle: repositories { maven { url = uri(%q) } }\n", fileurl.FromPath(abs))
+	fmt.Fprintf(progress.Stdout, "asuka: in your app's Gradle: repositories { maven { url = uri(%q) } }\n", fileurl.FromPath(abs))
 	for _, c := range coords {
-		fmt.Printf("asuka:   dependencies { implementation(%q) }\n", c)
+		fmt.Fprintf(progress.Stdout, "asuka:   dependencies { implementation(%q) }\n", c)
 	}
-	fmt.Println("asuka: then: startActivity(Intent(this, dev.asuka.AsukaActivity::class.java))")
+	fmt.Fprintln(progress.Stdout, "asuka: then: startActivity(Intent(this, dev.asuka.AsukaActivity::class.java))")
 	return nil
 }
 

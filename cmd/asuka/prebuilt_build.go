@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/nativegen"
 	"github.com/egoist/asuka/internal/prebuilt"
+	"github.com/egoist/asuka/internal/progress"
 	androidHost "github.com/egoist/asuka/platform/android"
 	iosHost "github.com/egoist/asuka/platform/ios"
 	"github.com/egoist/asuka/platform/macos"
@@ -77,7 +78,7 @@ type prebuiltContents struct {
 func cmdPrebuilt(args []string) error {
 	if len(args) > 0 && args[0] == "targets" {
 		for _, t := range prebuiltTargets {
-			fmt.Println(t.name)
+			fmt.Fprintln(progress.Stdout, t.name)
 		}
 		return nil
 	}
@@ -146,16 +147,16 @@ func prebuiltFetch(targets []string) error {
 		}
 		if !ok {
 			if !prebuilt.Released() {
-				fmt.Fprintf(os.Stderr, "asuka: this asuka is built from source: it has no prebuilt libraries (builds compile them into the cache)\n")
+				fmt.Fprintf(progress.Stderr, "asuka: this asuka is built from source: it has no prebuilt libraries (builds compile them into the cache)\n")
 				return nil
 			}
 			if host {
-				fmt.Fprintf(os.Stderr, "asuka: this release has no prebuilt libraries for %s\n", t)
+				fmt.Fprintf(progress.Stderr, "asuka: this release has no prebuilt libraries for %s\n", t)
 				return nil
 			}
 			return fmt.Errorf("asuka prebuilt fetch: no prebuilt libraries for %q (asuka prebuilt targets)", t)
 		}
-		fmt.Fprintf(os.Stderr, "asuka: %s's prebuilt libraries are in the cache (%s)\n", t, pkg.Asset)
+		fmt.Fprintf(progress.Stderr, "asuka: %s's prebuilt libraries are in the cache (%s)\n", t, pkg.Asset)
 	}
 	return nil
 }
@@ -187,7 +188,7 @@ func (t *prebuiltTarget) buildC(out string, c *prebuiltContents) error {
 				return err
 			}
 			for _, u := range units {
-				fmt.Printf("asuka: %s for %s (%s)\n", u.Name, tg, config)
+				fmt.Fprintf(progress.Stdout, "asuka: %s for %s (%s)\n", u.Name, tg, config)
 				p, err := tc.BuildUnit(u, debug)
 				if err != nil {
 					return err
@@ -553,7 +554,7 @@ func swiftVersionOfString(s string) []string {
 func run(dir, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	b, err := cmd.CombinedOutput()
+	b, err := toolOutput(cmd, nil)
 	if err != nil {
 		return fmt.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, b)
 	}

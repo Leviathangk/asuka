@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/asuka/internal/cachedir"
 	"github.com/egoist/asuka/internal/ccache"
 	"github.com/egoist/asuka/internal/prebuilt"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // Swift modules (DESIGN.md, "The build cache"): the host's Swift (the
@@ -249,7 +250,7 @@ func (b *swiftBuild) moduleIn(sdk string, m swiftModule, host swiftLib, out stri
 	if !m.pkg {
 		what = "the host"
 	}
-	fmt.Printf("asuka: compiling %s's Swift for %s (once)\n", what, target)
+	fmt.Fprintf(progress.Stdout, "asuka: compiling %s's Swift for %s (once)\n", what, target)
 	mod := filepath.Join(tmp, m.name+".swiftmodule")
 	if err := os.MkdirAll(mod, 0o755); err != nil {
 		return swiftLib{}, err
@@ -314,7 +315,7 @@ type prebuiltSwift struct{ target, config, triple string }
 func (p prebuiltSwift) module(name string) (swiftLib, bool) {
 	dir, built, ok, err := prebuilt.SwiftModule(p.target, p.config, name)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "asuka:", err)
+		fmt.Fprintln(progress.Stderr, "asuka:", err)
 		return swiftLib{}, false
 	}
 	if !ok || !swiftAtLeast(swiftcVersion(), built) {

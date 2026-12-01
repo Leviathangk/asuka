@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // Car screens (platform/car, docs/car.md): an app that imports the
@@ -233,14 +235,14 @@ func warnCar(app *asukaApp, platform string) {
 		return
 	}
 	if c.Car.Category == "" {
-		fmt.Println("asuka: the app imports platform/car without asuka.toml's [car] category: it doesn't show on a car's screen")
+		fmt.Fprintln(progress.Stdout, "asuka: the app imports platform/car without asuka.toml's [car] category: it doesn't show on a car's screen")
 		return
 	}
 	k := carCategories[c.Car.Category]
 	switch {
 	case platform == "ios" && k.ios == "":
-		fmt.Printf("asuka: CarPlay has no %s apps: the app doesn't show on its screen ([car])\n", c.Car.Category)
+		fmt.Fprintf(progress.Stdout, "asuka: CarPlay has no %s apps: the app doesn't show on its screen ([car])\n", c.Car.Category)
 	case platform == "android" && k.android == "":
-		fmt.Printf("asuka: Android Auto has no %s apps: the app doesn't show on its screen ([car])\n", c.Car.Category)
+		fmt.Fprintf(progress.Stdout, "asuka: Android Auto has no %s apps: the app doesn't show on its screen ([car])\n", c.Car.Category)
 	}
 }

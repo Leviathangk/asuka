@@ -36,6 +36,7 @@ import (
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/internal/selfupdate"
 )
 
@@ -44,7 +45,7 @@ import (
 var version = "dev"
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage:
+	fmt.Fprint(progress.Stderr, `usage:
   asuka new [--bin] <dir>                   make an app, or a program (a command-line tool)
   asuka dev [-t target] [flags] [dir]       run, rebuilding on save, for target: ios (the
                                             simulator), android (an emulator or device), mac,
@@ -92,7 +93,7 @@ func main() {
 		os.Exit(code)
 	}
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "amd64" {
-		fmt.Fprintln(os.Stderr, "asuka: Asuka develops on Macs with Apple silicon, not Intel Macs (the apps it builds run on both: asuka build --arch amd64)")
+		fmt.Fprintln(progress.Stderr, "asuka: Asuka develops on Macs with Apple silicon, not Intel Macs (the apps it builds run on both: asuka build --arch amd64)")
 		exit(1)
 	}
 	if len(os.Args) < 2 {
@@ -100,6 +101,10 @@ func main() {
 		exit(2)
 	}
 	tuneGC(os.Args[1])
+	if os.Args[1] != "lsp" {
+		// What it compiles and fetches, drawn while it does (a terminal's).
+		progress.Enable(os.Stderr)
+	}
 	checker := startUpdateCheck(os.Args[1])
 	var err error
 	switch os.Args[1] {
@@ -138,7 +143,7 @@ func main() {
 	case "pkg":
 		err = cmdPkg(os.Args[2:])
 	case "version", "--version":
-		fmt.Println("asuka", version)
+		fmt.Fprintln(progress.Stdout, "asuka", version)
 		sayUpdate(checker)
 		return
 	case "upgrade":
@@ -184,7 +189,7 @@ func main() {
 		exit(int(code))
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "asuka:", err)
+		fmt.Fprintln(progress.Stderr, "asuka:", err)
 		exit(1)
 	}
 	stopProfile()
@@ -223,7 +228,7 @@ func startProfile() func() {
 			err = pprof.StartCPUProfile(f)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "asuka: ASUKA_CPUPROFILE:", err)
+			fmt.Fprintln(progress.Stderr, "asuka: ASUKA_CPUPROFILE:", err)
 		}
 	}
 	if mem != "" {

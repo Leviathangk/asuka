@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/asuka/internal/cachedir"
 	"github.com/egoist/asuka/internal/ccache"
 	"github.com/egoist/asuka/internal/prebuilt"
+	"github.com/egoist/asuka/internal/progress"
 	androidHost "github.com/egoist/asuka/platform/android"
 	"github.com/egoist/asuka/sdk"
 	"github.com/egoist/asuka/std"
@@ -138,7 +139,7 @@ func (t *androidToolchain) androidPrebuilt(app *asukaApp, src string) error {
 			versions = append(versions, mod+"="+v)
 		}
 		sort.Strings(versions)
-		fmt.Printf("asuka: building the Android libraries %s (once)\n", strings.Join(names, ", "))
+		fmt.Fprintf(progress.Stdout, "asuka: building the Android libraries %s (once)\n", strings.Join(names, ", "))
 		args := append(tasks, "-PasukaPublishRepo="+repo, "-PasukaPublishVersions="+strings.Join(versions, ";"),
 			"-PasukaPublishArtifacts="+strings.Join(artifacts, ";"))
 		if len(natives) > 0 {

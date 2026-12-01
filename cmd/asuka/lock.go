@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // lockShared holds dir (a host's sources and build, shared by every app
@@ -28,13 +30,13 @@ func lockShared(dir string) (unlock func(), err error) {
 		f.Close()
 		return nil, err
 	} else if !ok {
-		fmt.Printf("asuka: waiting for another build in %s\n", dir)
+		fmt.Fprintf(progress.Stdout, "asuka: waiting for another build in %s\n", dir)
 		start := time.Now()
 		if err := lockFile(f); err != nil {
 			f.Close()
 			return nil, err
 		}
-		fmt.Printf("asuka: waited %s\n", time.Since(start).Round(time.Second))
+		fmt.Fprintf(progress.Stdout, "asuka: waited %s\n", time.Since(start).Round(time.Second))
 	}
 	return func() {
 		unlockFile(f)

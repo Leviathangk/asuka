@@ -35,6 +35,7 @@ import (
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/devserver"
 	"github.com/egoist/asuka/internal/nativegen"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/internal/qrcode"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/target"
@@ -393,16 +394,16 @@ func devWeb(dir string, o *devOptions, stop <-chan os.Signal) error {
 	go http.Serve(ln, s)
 	url := fmt.Sprintf("http://localhost:%d/", ln.Addr().(*net.TCPAddr).Port)
 	s.url = url
-	fmt.Printf("asuka: %s at %s (the player built in %.1fs)\n", app.name, url, time.Since(start).Seconds())
+	fmt.Fprintf(progress.Stdout, "asuka: %s at %s (the player built in %.1fs)\n", app.name, url, time.Since(start).Seconds())
 	if o.lan {
 		addrs := lanAddrs()
 		for _, a := range addrs {
-			fmt.Printf("asuka: on this network: http://%s:%d/\n", a, ln.Addr().(*net.TCPAddr).Port)
+			fmt.Fprintf(progress.Stdout, "asuka: on this network: http://%s:%d/\n", a, ln.Addr().(*net.TCPAddr).Port)
 		}
 		// The first one as a QR code: a phone's camera opens it.
 		if len(addrs) > 0 {
 			if c, err := qrcode.Encode(fmt.Sprintf("http://%s:%d/", addrs[0], ln.Addr().(*net.TCPAddr).Port), qrcode.Low); err == nil {
-				fmt.Print(c.Terminal())
+				fmt.Fprint(progress.Stdout, c.Terminal())
 			}
 		}
 	}
@@ -967,9 +968,9 @@ func (s *devServer) pagePerf(page string) *perfCtl {
 // \x01) and its errors (\x02).
 func printLog(b []byte) {
 	for len(b) > 0 {
-		out := os.Stdout
+		out := progress.Stdout
 		if b[0] == 2 {
-			out = os.Stderr
+			out = progress.Stderr
 		}
 		b = b[1:]
 		i := bytes.IndexAny(b, "\x01\x02")
@@ -1261,8 +1262,8 @@ func buildWeb(app *asukaApp, o *buildOptions) error {
 	if err := os.WriteFile(filepath.Join(out, "_redirects"), []byte(webRedirects(base)), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s (%s of WebAssembly, %s gzipped)\n", out, size(len(wasm)), size(gzipSize(wasm)))
-	fmt.Printf("asuka: a static site for %s: serve the folder there from any web server or CDN, index.html and manifest.webmanifest with no-cache, the rest for good (_headers says so for Cloudflare and Netlify), and index.html for the paths that have no file (a Router's routes: _redirects does it on Netlify; https://asuka.egoist.dev/docs/web for others)\n", base)
+	fmt.Fprintf(progress.Stdout, "asuka: %s (%s of WebAssembly, %s gzipped)\n", out, size(len(wasm)), size(gzipSize(wasm)))
+	fmt.Fprintf(progress.Stdout, "asuka: a static site for %s: serve the folder there from any web server or CDN, index.html and manifest.webmanifest with no-cache, the rest for good (_headers says so for Cloudflare and Netlify), and index.html for the paths that have no file (a Router's routes: _redirects does it on Netlify; https://asuka.egoist.dev/docs/web for others)\n", base)
 	return nil
 }
 

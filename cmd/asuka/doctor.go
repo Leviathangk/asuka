@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 
 	"github.com/egoist/asuka/internal/androidsdk"
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // asuka doctor says what this computer can build and run for each
@@ -254,9 +254,9 @@ func cmdDoctor(args []string) error {
 	report := doctor(localDoctorEnv(), ps)
 	if asJSON {
 		b, _ := json.MarshalIndent(report, "", "  ")
-		fmt.Println(string(b))
+		fmt.Fprintln(progress.Stdout, string(b))
 	} else {
-		writeDoctor(os.Stdout, report)
+		writeDoctor(progress.Stdout, report)
 	}
 	if platform != "" && !report[0].Ready {
 		return errors.New("asuka: " + platform + " isn't ready to build on this computer")

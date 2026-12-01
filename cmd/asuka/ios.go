@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	iosHost "github.com/egoist/asuka/platform/ios"
 	watchHost "github.com/egoist/asuka/platform/watchos"
@@ -156,9 +157,9 @@ func (t *iosToolchain) run(dir string, env []string, name string, args ...string
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), "ZERO_AR_DATE=1"), env...) // no object dated, as Xcode has it (repro.go)
 	if t.verbose {
-		fmt.Fprintln(os.Stderr, "+", strings.Join(append(env, append([]string{name}, args...)...), " "))
+		fmt.Fprintln(progress.Stderr, "+", strings.Join(append(env, append([]string{name}, args...)...), " "))
 	}
-	out, err := cmd.CombinedOutput()
+	out, err := toolOutput(cmd, nil)
 	if err != nil {
 		return fmt.Errorf("%s failed:\n%s", name, filterLinker(out))
 	}
@@ -444,7 +445,7 @@ func (t *iosToolchain) link(app *asukaApp, work, hostObj, lib string) (string, e
 	// Signed as Xcode signs for the simulator (simulatorIdentity).
 	sign := simulatorIdentity(app.cfg.IOS.Team)
 	if sign == "-" && len(app.cfg.Shortcuts) > 0 {
-		fmt.Println("asuka: no Apple Development identity in the keychain: the app is signed ad hoc, and its shortcuts' App Intents won't run (Xcode › Settings › Accounts makes one)")
+		fmt.Fprintln(progress.Stdout, "asuka: no Apple Development identity in the keychain: the app is signed ad hoc, and its shortcuts' App Intents won't run (Xcode › Settings › Accounts makes one)")
 	}
 	if app.cfg.ShareTarget.on {
 		exe, err := t.buildShare(work, app.cfg, code)
@@ -650,9 +651,11 @@ func pickSimulator(want string) (*simDevice, error) {
 		return nil, errors.New("no iPhone simulator; add one in Xcode")
 	}
 	if pick.State != "Booted" {
-		fmt.Printf("asuka: booting %s\n", pick.Name)
+		fmt.Fprintf(progress.Stdout, "asuka: booting %s\n", pick.Name)
 		start := time.Now()
-		defer func() { fmt.Printf("asuka: %s booted in %.1fs\n", pick.Name, time.Since(start).Seconds()) }()
+		defer func() {
+			fmt.Fprintf(progress.Stdout, "asuka: %s booted in %.1fs\n", pick.Name, time.Since(start).Seconds())
+		}()
 		// One already booting (Simulator.app's, a script's) is waited for.
 		if pick.State != "Booting" {
 			if out, err := exec.Command("xcrun", "simctl", "boot", pick.UDID).CombinedOutput(); err != nil && !bytes.Contains(out, []byte("current state: Boot")) {
@@ -688,7 +691,7 @@ func devIOS(dir string, o *devOptions, stop <-chan os.Signal) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s on %s (%s)\n", app.name, sim.Name, sim.UDID)
+	fmt.Fprintf(progress.Stdout, "asuka: %s on %s (%s)\n", app.name, sim.Name, sim.UDID)
 	// The simulator shares this Mac's network: the player reaches asuka
 	// dev on its loopback.
 	loop, err := newDevLoop(app, "127.0.0.1:0")
@@ -722,7 +725,7 @@ func simulatorPlayer(app *asukaApp, tc *iosToolchain, work string, sim *simDevic
 				return err
 			}
 			installed = sum
-			fmt.Printf("asuka: the player built and installed in %.1fs\n", time.Since(began).Seconds())
+			fmt.Fprintf(progress.Stdout, "asuka: the player built and installed in %.1fs\n", time.Since(began).Seconds())
 		}
 		return start()
 	}

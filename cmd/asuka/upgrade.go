@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/cachedir"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/internal/selfupdate"
 )
 
@@ -43,12 +44,12 @@ func cmdUpgrade(args []string) error {
 			return fmt.Errorf("the latest release: %v", err)
 		}
 		if !selfupdate.Newer(latest, version) {
-			fmt.Printf("asuka %s is the latest release\n", version)
+			fmt.Fprintf(progress.Stdout, "asuka %s is the latest release\n", version)
 			return nil
 		}
 		target = latest
 	} else if target == version {
-		fmt.Printf("asuka %s is this one\n", version)
+		fmt.Fprintf(progress.Stdout, "asuka %s is this one\n", version)
 		return nil
 	}
 	exe, err := os.Executable()
@@ -58,7 +59,7 @@ func cmdUpgrade(args []string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "asuka: downloading %s\n", target)
+	fmt.Fprintf(progress.Stderr, "asuka: downloading %s\n", target)
 	// The download runs here before it's put in place: it says its version.
 	check := func(p string) error {
 		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -77,7 +78,7 @@ func cmdUpgrade(args []string) error {
 	if err := selfupdate.Upgrade(ctx, exe, target, check); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s is now %s (was %s)\n", exe, target, version)
+	fmt.Fprintf(progress.Stdout, "asuka: %s is now %s (was %s)\n", exe, target, version)
 	// The new release's libraries for this computer, as the install
 	// scripts fetch them: its builds would otherwise wait for them first.
 	// A failure isn't the upgrade's: a build fetches them when it needs one.
@@ -85,7 +86,7 @@ func cmdUpgrade(args []string) error {
 	fetch.Env = append(os.Environ(), "ASUKA_NO_UPDATE_CHECK=1")
 	fetch.Stdout, fetch.Stderr = os.Stdout, os.Stderr
 	if err := fetch.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "asuka: the prebuilt libraries weren't fetched; the first build fetches them")
+		fmt.Fprintln(progress.Stderr, "asuka: the prebuilt libraries weren't fetched; the first build fetches them")
 	}
 	return nil
 }
@@ -131,6 +132,6 @@ func sayUpdate(on bool) {
 		return
 	}
 	if n := selfupdate.Notice(updateCheckFile(), version, time.Now()); n != "" {
-		fmt.Fprintln(os.Stderr, n)
+		fmt.Fprintln(progress.Stderr, n)
 	}
 }

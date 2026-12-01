@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/egoist/asuka/internal/pkgs"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/check"
 	"github.com/egoist/asuka/lang/compile"
@@ -61,6 +62,11 @@ var PreviewTests bool
 // test (but its benches) set it; asuka build and publish don't.
 var Debug bool
 
+// ReleaseCore runs programs and tests on a runner linked with the core's
+// release configuration (asuka run --release): optimized throughout, but
+// counting no allocations, which tests' and benches' runners do.
+var ReleaseCore bool
+
 // Variant and Defines are asuka --variant's and --define's (ASUKA_VARIANT):
 // the asuka.toml variant the app is built as, and the build's constants
 // over asuka.toml's [defines] (compile.Options').
@@ -71,7 +77,7 @@ var (
 
 // Warnings receives what's worth saying that doesn't stop a build (the
 // catalogs' missing translations), "file:line:col: warning: message".
-var Warnings io.Writer = os.Stderr
+var Warnings io.Writer = progress.Stderr
 
 // BuildTime is what computes a program's values at build time
 // (rfcs/0018): the runner built for this computer, once per process.

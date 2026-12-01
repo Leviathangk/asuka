@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // shareTarget is asuka.toml's shareTarget (expo-sharing's plugin options,
@@ -79,7 +80,7 @@ func (s *shareTarget) check() error {
 // needs asuka.toml's shareTarget, without which no app shares with it.
 func warnShareSheet(c *appConfig) {
 	if c.shareSheet && !c.ShareTarget.on {
-		fmt.Fprintln(os.Stderr, "asuka: the app has a share sheet (platform/sharesheet), but asuka.toml has no shareTarget: no app offers to share with it (shareTarget = true takes texts and links)")
+		fmt.Fprintln(progress.Stderr, "asuka: the app has a share sheet (platform/sharesheet), but asuka.toml has no shareTarget: no app offers to share with it (shareTarget = true takes texts and links)")
 	}
 }
 

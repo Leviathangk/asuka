@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/asuka/internal/nativegen"
 	"github.com/egoist/asuka/internal/pkgs"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/compile"
 	"github.com/egoist/asuka/lang/doc"
 )
@@ -52,7 +53,7 @@ func cmdAdd(args []string) error {
 			pkgs.SetDependency(dir, name, old) // as it was
 			return fmt.Errorf("add: %v", err)
 		}
-		fmt.Printf("added    %s = %q\n         %s\n", name, spec, classOf(pkgDir))
+		fmt.Fprintf(progress.Stdout, "added    %s = %q\n         %s\n", name, spec, classOf(pkgDir))
 	}
 	return nil
 }
@@ -167,7 +168,7 @@ func cmdRemove(args []string) error {
 		if err := pkgs.SetDependency(dir, name, ""); err != nil {
 			return err
 		}
-		fmt.Printf("removed  %s\n", name)
+		fmt.Fprintf(progress.Stdout, "removed  %s\n", name)
 	}
 	return nil
 }
@@ -226,7 +227,7 @@ func cmdDepsUpdate(args []string) error {
 			later = append(later, ref)
 		}
 		if len(later) == 0 {
-			fmt.Printf("%-12s %s: the latest\n", name, d.Ref)
+			fmt.Fprintf(progress.Stdout, "%-12s %s: the latest\n", name, d.Ref)
 			continue
 		}
 		newer++
@@ -234,7 +235,7 @@ func cmdDepsUpdate(args []string) error {
 		if len(later) > 1 {
 			also = " (also " + strings.Join(later[1:], ", ") + ")"
 		}
-		fmt.Printf("%-12s %s → %s%s\n", name, d.Ref, later[0], also)
+		fmt.Fprintf(progress.Stdout, "%-12s %s → %s%s\n", name, d.Ref, later[0], also)
 		if !yes {
 			continue
 		}
@@ -251,11 +252,11 @@ func cmdDepsUpdate(args []string) error {
 			return err
 		}
 		if after := classOf(newDir); after != before {
-			fmt.Printf("             was %s; now %s\n", before, after)
+			fmt.Fprintf(progress.Stdout, "             was %s; now %s\n", before, after)
 		}
 	}
 	if newer > 0 && !yes {
-		fmt.Println("asuka update --yes writes the latest of each")
+		fmt.Fprintln(progress.Stdout, "asuka update --yes writes the latest of each")
 	}
 	if yes {
 		if _, err := pkgs.LoadGraph(dir); err != nil {
@@ -285,7 +286,7 @@ func cmdFetch(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %d packages, in %s\n", len(g.Dirs), pkgs.CacheDir())
+	fmt.Fprintf(progress.Stdout, "asuka: %d packages, in %s\n", len(g.Dirs), pkgs.CacheDir())
 	return nil
 }
 
@@ -334,7 +335,7 @@ func cmdPkgCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("checked  " + summary)
+	fmt.Fprintln(progress.Stdout, "checked  "+summary)
 	return nil
 }
 
@@ -381,7 +382,7 @@ func checkPackage(dir string) (*pkgs.Manifest, string, error) {
 	}
 	if len(all.Diags) > 0 {
 		for _, d := range all.Diags {
-			fmt.Fprintln(os.Stderr, d)
+			fmt.Fprintln(progress.Stderr, d)
 		}
 		return nil, "", errReported
 	}
@@ -475,7 +476,7 @@ func cmdPkgPublish(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("checked  " + summary)
+	fmt.Fprintln(progress.Stdout, "checked  "+summary)
 	if dirty, err := git("status", "--porcelain", "--", "."); err != nil {
 		return err
 	} else if dirty != "" {
@@ -503,7 +504,7 @@ func cmdPkgPublish(args []string) error {
 		git("tag", "-d", tag)
 		return err
 	}
-	fmt.Printf("tagged   %s (%s), pushed to %s\n", tag, head, remote)
+	fmt.Fprintf(progress.Stdout, "tagged   %s (%s), pushed to %s\n", tag, head, remote)
 	// The files' hash, of what the tag names (as a fetch sees them: not
 	// what git ignores in the working tree).
 	hash, err := tagHash(abs, tag, rel)
@@ -511,7 +512,7 @@ func cmdPkgPublish(args []string) error {
 		return err
 	}
 	repo := remoteHTTPS(url)
-	fmt.Printf("add it with:\n  asuka add %s@v%s%s#%s\n", repo, m.Version, subPart(rel), hash)
+	fmt.Fprintf(progress.Stdout, "add it with:\n  asuka add %s@v%s%s#%s\n", repo, m.Version, subPart(rel), hash)
 	return nil
 }
 

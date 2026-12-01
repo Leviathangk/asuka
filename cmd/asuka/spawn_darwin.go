@@ -16,8 +16,9 @@ import (
 // which for a child of asuka is the terminal; disclaiming it makes the
 // app answer for itself, with its own Info.plist's purpose strings and
 // its own entry in System Settings. It inherits only the standard input,
-// output and error; its signals start at their defaults.
-func spawnOwn(path, dir string, env []string) (*os.Process, error) {
+// and its output and error are stdout's and stderr's (nil: this
+// process's); its signals start at their defaults.
+func spawnOwn(path, dir string, env []string, stdout, stderr *os.File) (*os.Process, error) {
 	if err := loadSpawn(); err != nil {
 		return nil, err
 	}
@@ -43,8 +44,12 @@ func spawnOwn(path, dir string, env []string) (*os.Process, error) {
 	if r := setDisclaim(&attr, 1); r != 0 {
 		return nil, fmt.Errorf("responsibility_spawnattrs_setdisclaim: %v", syscall.Errno(r))
 	}
-	for fd := range 3 {
-		fileActionsAddInherit(&actions, int32(fd))
+	for fd, f := range []*os.File{nil, stdout, stderr} {
+		if f != nil {
+			fileActionsAddDup2(&actions, int32(f.Fd()), int32(fd))
+		} else {
+			fileActionsAddInherit(&actions, int32(fd))
+		}
 	}
 	cdir := cstr(dir)
 	if r := fileActionsAddChdir(&actions, &cdir[0]); r != 0 {
@@ -56,6 +61,8 @@ func spawnOwn(path, dir string, env []string) (*os.Process, error) {
 	envp, keepEnv := cstrs(env)
 	var pid int32
 	r := posixSpawn(&pid, &cpath[0], &actions, &attr, &argv[0], &envp[0])
+	runtime.KeepAlive(stdout)
+	runtime.KeepAlive(stderr)
 	runtime.KeepAlive(cdir)
 	runtime.KeepAlive(cpath)
 	runtime.KeepAlive(keepArgv)
@@ -80,6 +87,7 @@ var (
 	fileActionsInit        func(actions *uintptr) int32
 	fileActionsDestroy     func(actions *uintptr) int32
 	fileActionsAddInherit  func(actions *uintptr, fd int32) int32
+	fileActionsAddDup2     func(actions *uintptr, fd, newfd int32) int32
 	fileActionsAddChdir    func(actions *uintptr, path *byte) int32
 )
 
@@ -101,6 +109,7 @@ func loadSpawn() error {
 			"posix_spawn_file_actions_init":          &fileActionsInit,
 			"posix_spawn_file_actions_destroy":       &fileActionsDestroy,
 			"posix_spawn_file_actions_addinherit_np": &fileActionsAddInherit,
+			"posix_spawn_file_actions_adddup2":       &fileActionsAddDup2,
 			"posix_spawn_file_actions_addchdir_np":   &fileActionsAddChdir,
 		} {
 			sym, err := purego.Dlsym(lib, name)

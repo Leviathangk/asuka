@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // Google Play's Developer API: an edit with the bundle uploaded (in
@@ -226,7 +228,7 @@ func (p *playClient) call(method, path string, q url.Values, body, out any, idem
 			req.Header.Set("Content-Type", "application/json")
 		}
 		if p.verbose {
-			fmt.Println("asuka:", method, u)
+			fmt.Fprintln(progress.Stdout, "asuka:", method, u)
 		}
 		resp, err := p.client.Do(req)
 		if err != nil {
@@ -348,7 +350,7 @@ func (p *playClient) uploadBundle(pkg, edit, path string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	fmt.Printf("asuka: uploading %s (%s)\n", filepath.Base(path), mb(st.Size()))
+	fmt.Fprintf(progress.Stdout, "asuka: uploading %s (%s)\n", filepath.Base(path), mb(st.Size()))
 	start := p.now()
 	for range 3 {
 		session, err := p.startUpload(pkg, edit, st.Size())
@@ -357,11 +359,11 @@ func (p *playClient) uploadBundle(pkg, edit, path string) (int64, error) {
 		}
 		vc, err := p.sendResumable(session, f, st.Size())
 		if errors.Is(err, errSessionGone) {
-			fmt.Println("asuka: the upload session expired; starting over")
+			fmt.Fprintln(progress.Stdout, "asuka: the upload session expired; starting over")
 			continue
 		}
 		if err == nil {
-			fmt.Printf("asuka: uploaded in %.0fs\n", p.now().Sub(start).Seconds())
+			fmt.Fprintf(progress.Stdout, "asuka: uploaded in %.0fs\n", p.now().Sub(start).Seconds())
 		}
 		return vc, err
 	}
@@ -385,7 +387,7 @@ func (p *playClient) startUpload(pkg, edit string, size int64) (string, error) {
 		req.Header.Set("X-Upload-Content-Type", "application/octet-stream")
 		req.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
 		if p.verbose {
-			fmt.Println("asuka: POST", u)
+			fmt.Fprintln(progress.Stdout, "asuka: POST", u)
 		}
 		resp, err := p.client.Do(req)
 		if err != nil {
@@ -469,7 +471,7 @@ func (p *playClient) sendResumable(session string, f *os.File, size int64) (int6
 		}
 		if pct := offset * 100 / size; pct/20 > shown/20 && pct < 100 {
 			shown = pct
-			fmt.Printf("asuka: %d%%\n", pct)
+			fmt.Fprintf(progress.Stdout, "asuka: %d%%\n", pct)
 		}
 	}
 }
@@ -566,7 +568,7 @@ func (p *playClient) updateTrack(pkg, edit, track string, rel playRelease) (stri
 	err := p.call(http.MethodPut, path, nil, playTrack{Track: track, Releases: []playRelease{rel}}, nil, true)
 	var pe *playError
 	if errors.As(err, &pe) && pe.contains("draft app") && rel.Status != "draft" {
-		fmt.Println("asuka: Google Play takes only draft releases until the app is published: this one is a draft, to roll out in the Play Console")
+		fmt.Fprintln(progress.Stdout, "asuka: Google Play takes only draft releases until the app is published: this one is a draft, to roll out in the Play Console")
 		rel.Status, rel.UserFraction = "draft", 0
 		err = p.call(http.MethodPut, path, nil, playTrack{Track: track, Releases: []playRelease{rel}}, nil, true)
 	}

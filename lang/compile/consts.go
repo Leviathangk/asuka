@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/cachedir"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/check"
 	"github.com/egoist/asuka/lang/diag"
 	"github.com/egoist/asuka/lang/ir"
@@ -51,7 +52,7 @@ type BuildTime struct {
 // this computer, the user's cache.
 func DefaultBuildTime() *BuildTime {
 	bt := &BuildTime{Runner: func() (string, error) { return Runner(false) }, Cache: cachedir.Path("consts")}
-	bt.Note = func(s string) { fmt.Fprintln(os.Stderr, "asuka: "+s) }
+	bt.Note = func(s string) { fmt.Fprintln(progress.Stderr, "asuka: "+s) }
 	return bt
 }
 

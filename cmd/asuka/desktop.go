@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/asuka/internal/appconfig"
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/nativegen"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/std"
 )
 
@@ -49,6 +50,29 @@ type desktopProcess struct {
 	proc  *os.Process
 	stdin io.WriteCloser // Windows: closed, the app quits (ASUKA_STOP=stdin)
 	done  chan struct{}
+}
+
+// outputPipes are pipes for a child's standard output and error, what
+// it writes copied to this process's through progress's writers (what's
+// drawn erased first); closeWrite closes this process's ends the child
+// writes to, once it has them.
+func outputPipes() (stdout, stderr *os.File, closeWrite func(), err error) {
+	var ws, rs []*os.File
+	for _, w := range []io.Writer{progress.Stdout, progress.Stderr} {
+		r, pw, err := os.Pipe()
+		if err != nil {
+			for _, f := range append(ws, rs...) {
+				f.Close()
+			}
+			return nil, nil, nil, err
+		}
+		go func() {
+			io.Copy(w, r)
+			r.Close()
+		}()
+		ws, rs = append(ws, pw), append(rs, r)
+	}
+	return ws[0], ws[1], func() { ws[0].Close(); ws[1].Close() }, nil
 }
 
 func (p *desktopProcess) stop() {
@@ -121,9 +145,9 @@ func devDesktop(dir string, o *devOptions, stop <-chan os.Signal, platform strin
 		}
 	}
 	if platform == platformLinux && !gAppIDValid(app.bundleID) {
-		fmt.Printf("asuka: %q isn't a valid application ID on Linux (letters, digits, _ and -, in two parts or more, none starting with a digit): the app runs under another\n", app.bundleID)
+		fmt.Fprintf(progress.Stdout, "asuka: %q isn't a valid application ID on Linux (letters, digits, _ and -, in two parts or more, none starting with a digit): the app runs under another\n", app.bundleID)
 	}
-	fmt.Printf("asuka: %s on %s\n", app.name, where)
+	fmt.Fprintf(progress.Stdout, "asuka: %s on %s\n", app.name, where)
 	loop, err := newDevLoop(app, listen)
 	if err != nil {
 		return err
@@ -151,7 +175,7 @@ func devDesktop(dir string, o *devOptions, stop <-chan os.Signal, platform strin
 		if err := startProc(exe); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: the player built and started in %.1fs\n", time.Since(start).Seconds())
+		fmt.Fprintf(progress.Stdout, "asuka: the player built and started in %.1fs\n", time.Since(start).Seconds())
 		return nil
 	}
 	// asuka test --gui's: the window's screenshots through the host's
@@ -188,7 +212,13 @@ func devDesktop(dir string, o *devOptions, stop <-chan os.Signal, platform strin
 			// It answers for itself, as when it's opened from the Finder:
 			// its privacy prompts (camera, location...) are its own, with
 			// its purpose strings, not the terminal's.
-			p.proc, err = spawnOwn(exe, app.dir, env)
+			var out, errOut *os.File
+			var closeWrite func()
+			if out, errOut, closeWrite, err = outputPipes(); err != nil {
+				return err
+			}
+			p.proc, err = spawnOwn(exe, app.dir, env, out, errOut)
+			closeWrite()
 		} else {
 			name, args := exe, []string(nil)
 			if wrap != nil {
@@ -203,8 +233,12 @@ func devDesktop(dir string, o *devOptions, stop <-chan os.Signal, platform strin
 			c := exec.Command(name, args...)
 			c.Dir = app.dir
 			c.Env = env
-			c.Stdout, c.Stderr = os.Stdout, os.Stderr
+			// What it writes, under what asuka draws (progress). Not on
+			// Windows: there the player doesn't line-buffer its output
+			// (core/src/abi/dev.c's capture), which a pipe would hold back.
+			c.Stdout, c.Stderr = progress.Stdout, progress.Stderr
 			if platform == platformWindows {
+				c.Stdout, c.Stderr = os.Stdout, os.Stderr
 				if p.stdin, err = c.StdinPipe(); err != nil {
 					return err
 				}

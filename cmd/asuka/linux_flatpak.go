@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // A Linux app's Flatpak: the manifest (flatpakManifest) packages the
@@ -93,7 +95,7 @@ func writeFlatpakBundle(app *asukaApp, o *buildOptions, manifest, arch string) (
 	rt := flatpakRuntimeVersion(app)
 	run := func(name string, args ...string) error {
 		if o.verbose {
-			fmt.Println("+", name, strings.Join(args, " "))
+			fmt.Fprintln(progress.Stdout, "+", name, strings.Join(args, " "))
 		}
 		c := exec.Command(name, args...)
 		c.Dir = filepath.Dir(manifest)
@@ -120,13 +122,13 @@ func writeFlatpakBundle(app *asukaApp, o *buildOptions, manifest, arch string) (
 	// The GNOME runtime and SDK from Flathub, for the user, the first
 	// time.
 	if !flatpakInstalled("org.gnome.Platform/"+fa+"/"+rt) || !flatpakInstalled("org.gnome.Sdk/"+fa+"/"+rt) {
-		fmt.Printf("asuka: installing the GNOME %s runtime and SDK from Flathub, for your user (once)\n", rt)
+		fmt.Fprintf(progress.Stdout, "asuka: installing the GNOME %s runtime and SDK from Flathub, for your user (once)\n", rt)
 		if err := run("flatpak", "remote-add", "--user", "--if-not-exists", "flathub", flathubRepo); err != nil {
 			return "", "", err
 		}
 		args = append(args, "--user", "--install-deps-from=flathub")
 	}
-	fmt.Printf("asuka: building the Flatpak with flatpak-builder (%s)\n", fa)
+	fmt.Fprintf(progress.Stdout, "asuka: building the Flatpak with flatpak-builder (%s)\n", fa)
 	args = append(args, filepath.Join(work, "build"), manifest)
 	if err := run("flatpak-builder", args...); err != nil {
 		return "", "", err

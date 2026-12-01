@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/asuka/internal/cachedir"
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // The object cache (DESIGN.md, "The build cache"): every C file compiled
@@ -327,6 +328,13 @@ type Object struct {
 // and returns the objects, in the sources' order. Headers (.h, .def, .inc)
 // among srcs are skipped: what a source includes is its depfile's.
 func (c Compiler) CompileCached(srcs, flags []string) ([]Object, error) {
+	return c.compileCached(srcs, flags, nil)
+}
+
+// compileCached is CompileCached, its progress drawn under task (each
+// source a step of it, each one compiled a task of its own while it
+// is), or, with none, under a task of its own.
+func (c Compiler) compileCached(srcs, flags []string, task *progress.Node) ([]Object, error) {
 	var cs []string
 	for _, s := range srcs {
 		if strings.HasSuffix(s, ".c") {
@@ -350,13 +358,18 @@ func (c Compiler) CompileCached(srcs, flags []string) ([]Object, error) {
 			return objs, nil
 		}
 	}
+	if task == nil {
+		task = progress.Start("compiling C", int64(len(cs)))
+		defer task.End()
+	}
 	for i, src := range cs {
 		wg.Add(1)
 		go func(i int, src string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			objs[i], deps[i], errs[i] = c.object(id, src, flags, h)
+			objs[i], deps[i], errs[i] = c.object(id, src, flags, h, task)
+			task.Add(1)
 		}(i, src)
 	}
 	wg.Wait()
@@ -373,6 +386,12 @@ func (c Compiler) CompileCached(srcs, flags []string) ([]Object, error) {
 		writeSet(set, objs, deps)
 	}
 	return objs, nil
+}
+
+// shortName is a source as its progress names it: its directory's name
+// and its own (vm/interp.c).
+func shortName(src string) string {
+	return filepath.Join(filepath.Base(filepath.Dir(src)), filepath.Base(src))
 }
 
 // ---- Sets of objects ----
@@ -471,12 +490,12 @@ func Keys(objs []Object) []string {
 }
 
 // object is src's object, and the headers it included with their hashes.
-func (c Compiler) object(id, src string, flags []string, h *hashes) (Object, [][2]string, error) {
-	obj, e, err := c.object1(id, src, flags, h)
+func (c Compiler) object(id, src string, flags []string, h *hashes, task *progress.Node) (Object, [][2]string, error) {
+	obj, e, err := c.object1(id, src, flags, h, task)
 	return obj, e.deps, err
 }
 
-func (c Compiler) object1(id, src string, flags []string, h *hashes) (Object, manifestEntry, error) {
+func (c Compiler) object1(id, src string, flags []string, h *hashes, task *progress.Node) (Object, manifestEntry, error) {
 	sum, err := h.of(src)
 	if err != nil {
 		return Object{}, manifestEntry{}, err
@@ -507,6 +526,7 @@ func (c Compiler) object1(id, src string, flags []string, h *hashes) (Object, ma
 		return Object{Path: p, Key: e.obj}, e, nil
 	}
 	ccache.Miss("c")
+	defer task.Start(shortName(src), 0).End()
 	tmpDir := filepath.Join(ccache.Dir("c"), "tmp")
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return Object{}, manifestEntry{}, err

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // Wear OS (docs/watch.md, "Wear OS"): the Android host, built for a watch.
@@ -64,7 +66,7 @@ func (c *appConfig) forWear() {
 	c.Widgets = watch
 	if len(left) > 0 && !c.tvToldDropped {
 		c.tvToldDropped = true
-		fmt.Printf("asuka: Wear OS has no %s: the watch app goes without\n", strings.Join(left, ", "))
+		fmt.Fprintf(progress.Stdout, "asuka: Wear OS has no %s: the watch app goes without\n", strings.Join(left, ", "))
 	}
 }
 

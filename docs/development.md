@@ -728,6 +728,11 @@ with an older Xcode, they're compiled once on your computer instead.
   builds found what they needed in it.
 - `asuka cache clean` empties it; the next builds compile everything
   again.
+- While a command compiles or downloads what isn't in the cache, the
+  terminal shows what it's doing (each C file it compiles, each tool it
+  runs, such as `swiftc` or `xcodebuild`, and Gradle's tasks) and clears
+  it when it's done. `--quiet` (`-q`), which every command takes, leaves
+  it out.
 - It also keeps the values builds make at build time ([a file's
   values](language/declarations.md#a-files-values)) and the tests
   `asuka test` passed ([results kept](testing.md#results-kept)), so

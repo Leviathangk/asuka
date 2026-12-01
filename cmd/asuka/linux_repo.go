@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/asuka/internal/ccache"
 	"github.com/egoist/asuka/internal/distpkg"
 	"github.com/egoist/asuka/internal/gpgsign"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 )
 
@@ -96,7 +97,7 @@ func cmdLinux(args []string) error {
 	const use = "usage: asuka linux keygen [--uid \"Name <email>\"] [--out dir] [--force]"
 	if len(args) == 0 || args[0] != "keygen" {
 		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
-			fmt.Println(use)
+			fmt.Fprintln(progress.Stdout, use)
 			return errHelp
 		}
 		return errors.New(use)
@@ -164,7 +165,7 @@ they add another.`
 	if err := os.WriteFile(public, pub, 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: wrote %s (secret: keep it safe) and %s, the key %s of %s\n\nAdd to asuka.toml, for builds on this computer (CI: the key in ASUKA_LINUX_GPG_KEY):\n\n  [linux]\n  signingKey = %q\n",
+	fmt.Fprintf(progress.Stdout, "asuka: wrote %s (secret: keep it safe) and %s, the key %s of %s\n\nAdd to asuka.toml, for builds on this computer (CI: the key in ASUKA_LINUX_GPG_KEY):\n\n  [linux]\n  signingKey = %q\n",
 		secret, public, k.Fingerprint(), k.UserID(), secret)
 	return nil
 }
@@ -533,7 +534,7 @@ func repoRetry(what string, try func() error) error {
 		if attempt == repoAttempts {
 			return fmt.Errorf("%s kept changing as this publish wrote it (%d tries): %w", what, attempt, err)
 		}
-		fmt.Printf("asuka: %s changed as this publish wrote it (another publish?): reading it again\n", what)
+		fmt.Fprintf(progress.Stdout, "asuka: %s changed as this publish wrote it (another publish?): reading it again\n", what)
 		time.Sleep(time.Duration(min(attempt, 10)) * time.Duration(100+rand.IntN(200)) * time.Millisecond)
 	}
 }
@@ -562,7 +563,7 @@ func publishApt(app *asukaApp, store repoStore, key *gpgsign.Key, suite string, 
 		if err := store.upload("deb/"+s.Get("Filename"), d); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: uploaded %s to %s/deb/%s\n", filepath.Base(d), store, s.Get("Filename"))
+		fmt.Fprintf(progress.Stdout, "asuka: uploaded %s to %s/deb/%s\n", filepath.Base(d), store, s.Get("Filename"))
 		stanzas = append(stanzas, s)
 	}
 	var rel *distpkg.AptRelease
@@ -633,7 +634,7 @@ func publishApt(app *asukaApp, store repoStore, key *gpgsign.Key, suite string, 
 		return err
 	}
 	pruneByHash(store, dists, now, current, replaced)
-	fmt.Printf("asuka: %s/%s: the apt suite %s, signed (%s)\n", store, strings.TrimSuffix(dists, "/"), suite, strings.Join(rel.Architectures(), ", "))
+	fmt.Fprintf(progress.Stdout, "asuka: %s/%s: the apt suite %s, signed (%s)\n", store, strings.TrimSuffix(dists, "/"), suite, strings.Join(rel.Architectures(), ", "))
 	return nil
 }
 
@@ -726,7 +727,7 @@ func pruneByHash(store repoStore, dists string, now time.Time, current, replaced
 	}
 	files, err := store.list(dists + "main/")
 	if err != nil {
-		fmt.Printf("asuka: keeping the old by-hash indexes of %s/%s: %v\n", store, strings.TrimSuffix(dists, "/"), err)
+		fmt.Fprintf(progress.Stdout, "asuka: keeping the old by-hash indexes of %s/%s: %v\n", store, strings.TrimSuffix(dists, "/"), err)
 		return
 	}
 	for _, f := range files {
@@ -734,7 +735,7 @@ func pruneByHash(store repoStore, dists string, now time.Time, current, replaced
 			continue
 		}
 		if err := store.remove(f.name); err != nil {
-			fmt.Printf("asuka: leaving %s: %v\n", f.name, err)
+			fmt.Fprintf(progress.Stdout, "asuka: leaving %s: %v\n", f.name, err)
 		}
 	}
 }
@@ -761,7 +762,7 @@ func publishDnf(app *asukaApp, store repoStore, key *gpgsign.Key, suite string, 
 		if err := store.upload(root+href, r); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: uploaded %s to %s/%s%s\n", filepath.Base(r), store, root, href)
+		fmt.Fprintf(progress.Stdout, "asuka: uploaded %s to %s/%s%s\n", filepath.Base(r), store, root, href)
 		pkgs = append(pkgs, distpkg.NewYumPackage(info, href, now))
 	}
 	var m *distpkg.YumMetadata
@@ -843,7 +844,7 @@ func publishDnf(app *asukaApp, store repoStore, key *gpgsign.Key, suite string, 
 	for _, href := range before {
 		if !slices.Contains(current, href) && strings.HasPrefix(href, "repodata/") && !strings.Contains(href, "..") {
 			if err := store.remove(root + href); err != nil {
-				fmt.Printf("asuka: leaving %s%s: %v\n", root, href, err)
+				fmt.Fprintf(progress.Stdout, "asuka: leaving %s%s: %v\n", root, href, err)
 			}
 		}
 	}
@@ -852,7 +853,7 @@ func publishDnf(app *asukaApp, store repoStore, key *gpgsign.Key, suite string, 
 			return err
 		}
 	}
-	fmt.Printf("asuka: %s/%s: the dnf repository %s, signed (%d packages)\n", store, strings.TrimSuffix(root, "/"), suite, len(m.Packages))
+	fmt.Fprintf(progress.Stdout, "asuka: %s/%s: the dnf repository %s, signed (%d packages)\n", store, strings.TrimSuffix(root, "/"), suite, len(m.Packages))
 	return nil
 }
 
@@ -897,7 +898,7 @@ func dnfRepoFile(app *asukaApp, u, suite string) string {
 func printRepoLines(app *asukaApp, store repoStore, suite string, deb, rpm bool) {
 	u := repoURL(app)
 	if u == "" {
-		fmt.Printf("asuka: serve %s over HTTPS, and set asuka.toml's linux.repository.url to its URL for the lines users run\n", store)
+		fmt.Fprintf(progress.Stdout, "asuka: serve %s over HTTPS, and set asuka.toml's linux.repository.url to its URL for the lines users run\n", store)
 		u = "https://…"
 	}
 	id, exe := repoID(app, suite), linuxExe(app)
@@ -910,5 +911,5 @@ func printRepoLines(app *asukaApp, store repoStore, suite string, deb, rpm bool)
 	if rpm {
 		fmt.Fprintf(&b, "\nFedora, once:\n\n  sudo dnf config-manager addrepo --from-repofile=%s/rpm/%s\n  sudo dnf install %s\n", u, path.Base(repoFileName(app, suite)), debName(exe))
 	}
-	fmt.Print(b.String())
+	fmt.Fprint(progress.Stdout, b.String())
 }

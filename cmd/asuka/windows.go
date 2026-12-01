@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/appconfig"
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 	"github.com/egoist/asuka/lang/target"
 )
@@ -88,7 +89,7 @@ func buildWindows(app *asukaApp, o *buildOptions) error {
 		if res, err = os.ReadFile(pick); err != nil {
 			return err
 		}
-		fmt.Println("asuka: using the app's own resources,", filepath.Base(pick))
+		fmt.Fprintln(progress.Stdout, "asuka: using the app's own resources,", filepath.Base(pick))
 	}
 	target := "windows-" + goarch
 	t := cbuild.Target{OS: "windows", Arch: goarch}
@@ -115,7 +116,7 @@ func buildWindows(app *asukaApp, o *buildOptions) error {
 	if err := copyDir(filepath.Join(app.dir, "assets"), filepath.Join(out, "assets")); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s (windows/%s)\n", filepath.Join(out, exe), goarch)
+	fmt.Fprintf(progress.Stdout, "asuka: %s (windows/%s)\n", filepath.Join(out, exe), goarch)
 	if u, _ := app.cfg.updates(); u != nil {
 		// The folder's file list, then its update: the folder's entries.
 		b := updateBuild{target: target, kind: iupdate.Folder, dir: out, root: out}
@@ -144,21 +145,21 @@ func buildWindows(app *asukaApp, o *buildOptions) error {
 		if err := zipDir(out, zip); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: %s\n", zip)
+		fmt.Fprintf(progress.Stdout, "asuka: %s\n", zip)
 	}
 	if pkgs[pkgInstaller] {
 		setup, err := writeWindowsInstaller(app, o, out, exe, goarch)
 		if err != nil {
 			return fmt.Errorf("the installer: %w", err)
 		}
-		fmt.Printf("asuka: %s (installs for the user: %%LOCALAPPDATA%%\\Programs\\%s)\n", setup, sanitizeExe(name))
+		fmt.Fprintf(progress.Stdout, "asuka: %s (installs for the user: %%LOCALAPPDATA%%\\Programs\\%s)\n", setup, sanitizeExe(name))
 	}
 	if pkgs[pkgMSI] {
 		msi, err := writeWindowsMSI(app, o, out, exe, goarch)
 		if err != nil {
 			return fmt.Errorf("the MSI: %w", err)
 		}
-		fmt.Printf("asuka: %s (installs for every user: %%ProgramFiles%%\\%s; msiexec /i %s /qn)\n", msi, sanitizeExe(name), filepath.Base(msi))
+		fmt.Fprintf(progress.Stdout, "asuka: %s (installs for every user: %%ProgramFiles%%\\%s; msiexec /i %s /qn)\n", msi, sanitizeExe(name), filepath.Base(msi))
 	}
 	if pkgs[pkgMSIX] {
 		msix, err := writeMSIX(app, o, out, exe, goarch)
@@ -166,13 +167,13 @@ func buildWindows(app *asukaApp, o *buildOptions) error {
 			return fmt.Errorf("the MSIX: %w", err)
 		}
 		if signed {
-			fmt.Printf("asuka: %s (%s, signed: its certificate's subject must be %s)\n", msix, msixIdentityName(app), msixPublisher(app))
+			fmt.Fprintf(progress.Stdout, "asuka: %s (%s, signed: its certificate's subject must be %s)\n", msix, msixIdentityName(app), msixPublisher(app))
 		} else {
-			fmt.Printf("asuka: %s (%s, %s; not signed: for the Microsoft Store, which signs it)\n", msix, msixIdentityName(app), msixPublisher(app))
+			fmt.Fprintf(progress.Stdout, "asuka: %s (%s, %s; not signed: for the Microsoft Store, which signs it)\n", msix, msixIdentityName(app), msixPublisher(app))
 		}
 	}
 	if !signed {
-		fmt.Println("asuka: set ASUKA_WINDOWS_CERT and ASUKA_WINDOWS_CERT_PASSWORD to sign the .exe and the packages, and keep SmartScreen quiet")
+		fmt.Fprintln(progress.Stdout, "asuka: set ASUKA_WINDOWS_CERT and ASUKA_WINDOWS_CERT_PASSWORD to sign the .exe and the packages, and keep SmartScreen quiet")
 	}
 	return nil
 }
@@ -204,7 +205,7 @@ func windowsRelease(app *asukaApp, t cbuild.Target, res []byte, exe string, verb
 		return err
 	}
 	if verbose {
-		fmt.Printf("asuka: building the Windows host for %s/%s\n", t.OS, t.Arch)
+		fmt.Fprintf(progress.Stdout, "asuka: building the Windows host for %s/%s\n", t.OS, t.Arch)
 	}
 	return appbuild.WindowsHost(t, appbuild.WindowsOptions{App: []string{c}, Builtins: m.Builtins, C: m.C, Native: natives, Resources: obj}, exe)
 }
@@ -270,7 +271,7 @@ func signWindows(exe, name string, verbose bool) (bool, error) {
 			return false, err
 		}
 		if verbose {
-			fmt.Println("+", tool, strings.Join(redact(args, password), " "))
+			fmt.Fprintln(progress.Stdout, "+", tool, strings.Join(redact(args, password), " "))
 		}
 		b, err := exec.Command(tool, args...).CombinedOutput()
 		if err != nil {
@@ -280,7 +281,7 @@ func signWindows(exe, name string, verbose bool) (bool, error) {
 				// The server didn't answer: the next one.
 				failed = append(failed, ts)
 				if verbose {
-					fmt.Printf("asuka: %s didn't timestamp the signature:\n%s\n", ts, out)
+					fmt.Fprintf(progress.Stdout, "asuka: %s didn't timestamp the signature:\n%s\n", ts, out)
 				}
 				continue
 			}
@@ -293,9 +294,9 @@ func signWindows(exe, name string, verbose bool) (bool, error) {
 			}
 		}
 		if ts == "" {
-			fmt.Printf("asuka: signed %s, not timestamped (ASUKA_WINDOWS_TIMESTAMP=none): its signature ends with the certificate\n", filepath.Base(exe))
+			fmt.Fprintf(progress.Stdout, "asuka: signed %s, not timestamped (ASUKA_WINDOWS_TIMESTAMP=none): its signature ends with the certificate\n", filepath.Base(exe))
 		} else {
-			fmt.Printf("asuka: signed %s (timestamped by %s)\n", filepath.Base(exe), ts)
+			fmt.Fprintf(progress.Stdout, "asuka: signed %s (timestamped by %s)\n", filepath.Base(exe), ts)
 		}
 		return true, nil
 	}
@@ -321,12 +322,12 @@ func signWithCommand(command, file string, verbose bool) error {
 		c = exec.Command("sh", "-c", strings.ReplaceAll(command, "%1", `"$1"`), "sign", file)
 	}
 	if verbose {
-		fmt.Println("+", strings.ReplaceAll(command, "%1", file))
+		fmt.Fprintln(progress.Stdout, "+", strings.ReplaceAll(command, "%1", file))
 	}
 	if b, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("signing %s with ASUKA_WINDOWS_SIGN_COMMAND failed: %v\n%s", filepath.Base(file), err, b)
 	}
-	fmt.Printf("asuka: signed %s (ASUKA_WINDOWS_SIGN_COMMAND)\n", filepath.Base(file))
+	fmt.Fprintf(progress.Stdout, "asuka: signed %s (ASUKA_WINDOWS_SIGN_COMMAND)\n", filepath.Base(file))
 	return nil
 }
 

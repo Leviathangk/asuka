@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // phonePlatforms splits --target's ios,android: the phones asuka dev
@@ -92,7 +94,7 @@ func devPhones(dir string, o *devOptions, platforms []string, stop <-chan os.Sig
 				return err
 			}
 		}
-		fmt.Printf("asuka: %s on %s\n", app.name, name)
+		fmt.Fprintf(progress.Stdout, "asuka: %s on %s\n", app.name, name)
 		phones = append(phones, phone{app, name, p})
 	}
 	first := phones[0]
@@ -111,7 +113,7 @@ func devPhones(dir string, o *devOptions, platforms []string, stop <-chan os.Sig
 				}
 				ph.app.c = loop.app.c
 				if err := ph.p.launch(); err != nil {
-					fmt.Fprintf(os.Stderr, "asuka: %s: %v\n", ph.name, err)
+					fmt.Fprintf(progress.Stderr, "asuka: %s: %v\n", ph.name, err)
 				}
 			}
 			return nil

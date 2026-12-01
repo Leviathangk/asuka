@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/diag"
 )
 
@@ -29,7 +30,7 @@ func cmdExplain(args []string) error {
 	} else if !slices.Contains(diag.Languages, lang) {
 		return fmt.Errorf("--lang %s: en, zh or ja", lang)
 	}
-	return explain(os.Stdout, fs.Arg(0), lang)
+	return explain(progress.Stdout, fs.Arg(0), lang)
 }
 
 func explain(w io.Writer, name, lang string) error {

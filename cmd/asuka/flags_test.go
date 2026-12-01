@@ -106,3 +106,28 @@ func TestFlagsHelp(t *testing.T) {
 		}
 	}
 }
+
+// Every command takes --quiet (-q where it's free), which draws no
+// progress, wherever it's given.
+func TestFlagsQuiet(t *testing.T) {
+	for _, args := range [][]string{{"--quiet", "app"}, {"app", "-q"}, {"-vq"}} {
+		fs := newFlagSet("run", "[dir]")
+		var verbose bool
+		fs.Bool(&verbose, "verbose", 'v', "")
+		if err := fs.parse(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	fs := newFlagSet("x", "")
+	var other bool
+	fs.Bool(&other, "query", 'q', "")
+	if err := fs.parse([]string{"-q", "--quiet"}); err != nil || !other {
+		t.Fatalf("-q stays the command's own: %v %v", err, other)
+	}
+	var b bytes.Buffer
+	fs.out = &b
+	fs.parse([]string{"--help"})
+	if !strings.Contains(b.String(), "\n      --quiet\n        draw no progress") {
+		t.Errorf("help:\n%s", b.String())
+	}
+}

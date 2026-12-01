@@ -70,21 +70,7 @@ func (tc *Toolchain) ProgramExe(core string, o ProgramOptions, out string) error
 		}
 		objs = append(objs, Paths(host)...)
 	}
-	ld := append([]string{}, tc.Flags...)
-	if o.Static {
-		ld = append(ld, "-static")
-	}
-	ld = append(ld, "-lm")
-	switch tc.Target.OS {
-	case "linux":
-		ld = append(ld, "-lpthread", "-ldl")
-	case "windows":
-		// The console's program (no -mwindows); the core's sockets
-		// (abi/dev.c), its arguments in UTF-16, its randomness, its crash
-		// reports' stacks.
-		ld = append(ld, "-lws2_32", "-lshell32", "-lbcrypt", "-ladvapi32", "-ldbghelp", "-lole32")
-	}
-	ld = append(ld, o.Link...)
+	ld := append(tc.consoleLink(o.Static), o.Link...)
 	if !o.Debug {
 		ld = append(ld, deadStrip(tc.Target)...)
 	}
@@ -99,6 +85,28 @@ func (tc *Toolchain) ProgramExe(core string, o ProgramOptions, out string) error
 		}
 	}
 	return tc.link(objs, as, ld, out)
+}
+
+// consoleLink is what a console executable of the core links with (a
+// program's, asuka-run's): the toolchain's flags, the C library's math
+// and the system's libraries the core calls; static: the C library
+// linked in.
+func (tc *Toolchain) consoleLink(static bool) []string {
+	ld := append([]string{}, tc.Flags...)
+	if static {
+		ld = append(ld, "-static")
+	}
+	ld = append(ld, "-lm")
+	switch tc.Target.OS {
+	case "linux":
+		ld = append(ld, "-lpthread", "-ldl")
+	case "windows":
+		// The console's program (no -mwindows); the core's sockets
+		// (abi/dev.c), its arguments in UTF-16, its randomness, its crash
+		// reports' stacks.
+		ld = append(ld, "-lws2_32", "-lshell32", "-lbcrypt", "-ladvapi32", "-ldbghelp", "-lole32")
+	}
+	return ld
 }
 
 // Musl is the toolchain for a Linux program linked statically (musl, with

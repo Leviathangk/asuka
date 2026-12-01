@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/i18ngen"
 	"github.com/egoist/asuka/internal/l10n"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // i18nConfig is asuka.toml's i18n: where the app's catalogs are. An app
@@ -125,7 +126,7 @@ func warnDevLang(c *appConfig) {
 		}
 	}
 	if i18n.Match([]string{devLang}, langs) == "" {
-		fmt.Fprintf(os.Stderr, "asuka: the app isn't in %s, so --lang %s shows its own language; try --dir rtl to see it right to left, or the pseudo locale --lang ar-XB\n", devLang, devLang)
+		fmt.Fprintf(progress.Stderr, "asuka: the app isn't in %s, so --lang %s shows its own language; try --dir rtl to see it right to left, or the pseudo locale --lang ar-XB\n", devLang, devLang)
 	}
 }
 
@@ -142,7 +143,7 @@ func cmdGenerate(args []string) error {
 	if err != nil {
 		return err
 	}
-	return c.checkCatalogs(os.Stdout)
+	return c.checkCatalogs(progress.Stdout)
 }
 
 func configOf(dir string) (*appConfig, error) {
@@ -171,7 +172,7 @@ func cmdI18n(args []string) error {
   asuka i18n check [dir]                check the catalogs: errors exit 1, warnings don't
 `
 	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, usage)
+		fmt.Fprint(progress.Stderr, usage)
 		return errors.New("i18n: which subcommand?")
 	}
 	switch args[0] {
@@ -182,10 +183,10 @@ func cmdI18n(args []string) error {
 	case "check":
 		return i18nCheck(args[1:])
 	case "-h", "--help", "help":
-		fmt.Fprint(os.Stdout, usage)
+		fmt.Fprint(progress.Stdout, usage)
 		return nil
 	}
-	fmt.Fprint(os.Stderr, usage)
+	fmt.Fprint(progress.Stderr, usage)
 	return fmt.Errorf("i18n: unknown subcommand %q", args[0])
 }
 
@@ -199,7 +200,7 @@ func i18nCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	return c.checkCatalogs(os.Stdout)
+	return c.checkCatalogs(progress.Stdout)
 }
 
 // checkCatalogs checks the app's catalogs, printing their problems (to
@@ -267,7 +268,7 @@ func i18nInit(args []string) error {
 	if err := c.checkCatalogs(io.Discard); err != nil {
 		return err
 	}
-	fmt.Printf("wrote %s: say its messages with tr, as Text(tr.appTitle())\n", filepath.Join("locales", tag+".json"))
+	fmt.Fprintf(progress.Stdout, "wrote %s: say its messages with tr, as Text(tr.appTitle())\n", filepath.Join("locales", tag+".json"))
 	return nil
 }
 
@@ -312,7 +313,7 @@ func i18nAdd(args []string) error {
 		if err := os.WriteFile(file, []byte(b.String()), 0o644); err != nil {
 			return err
 		}
-		fmt.Printf("wrote %s with the source's %d messages to translate\n", filepath.Join(c.I18n.Dir, tag+".json"), len(src.Keys))
+		fmt.Fprintf(progress.Stdout, "wrote %s with the source's %d messages to translate\n", filepath.Join(c.I18n.Dir, tag+".json"), len(src.Keys))
 	}
 	return c.checkCatalogs(io.Discard)
 }

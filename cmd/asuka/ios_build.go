@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/target"
 )
@@ -73,18 +74,18 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 		if prof, err = o.pickProfile(cfg.IOS.Team, cfg.ID, want); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: signing with %q (%s, team %s) as %s\n", prof.name, prof.kind, prof.team, prof.identityName)
+		fmt.Fprintf(progress.Stdout, "asuka: signing with %q (%s, team %s) as %s\n", prof.name, prof.kind, prof.team, prof.identityName)
 		if cfg.ShareTarget.on {
 			if shareProf, err = o.pickProfile(prof.team, cfg.shareID(), cfg.IOS.ShareProfile); err != nil {
 				return fmt.Errorf("the share extension (asuka.toml's shareTarget): %v", err)
 			}
-			fmt.Printf("asuka: signing the share extension with %q\n", shareProf.name)
+			fmt.Fprintf(progress.Stdout, "asuka: signing the share extension with %q\n", shareProf.name)
 		}
 		if len(cfg.iosWidgets()) > 0 {
 			if widgetProf, err = o.pickProfile(prof.team, cfg.widgetID(), cfg.IOS.WidgetProfile); err != nil {
 				return fmt.Errorf("the widget extension (asuka.toml's widgets): %v", err)
 			}
-			fmt.Printf("asuka: signing the widget extension with %q\n", widgetProf.name)
+			fmt.Fprintf(progress.Stdout, "asuka: signing the widget extension with %q\n", widgetProf.name)
 		}
 		if watchApp != nil {
 			if watchProf, err = pickWatchProfile(cfg, prof.team, cfg.Watch.Profile, o.distribution); err != nil {
@@ -92,9 +93,9 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 			}
 		}
 	}
-	fmt.Printf("asuka: building %s %s (%d) for %s\n", cfg.Name, cfg.Version, cfg.Build, map[bool]string{true: "the simulator", false: "devices"}[o.simulator])
+	fmt.Fprintf(progress.Stdout, "asuka: building %s %s (%d) for %s\n", cfg.Name, cfg.Version, cfg.Build, map[bool]string{true: "the simulator", false: "devices"}[o.simulator])
 	if tc.tv() {
-		fmt.Println("asuka: (tvOS: an Apple TV app)")
+		fmt.Fprintln(progress.Stdout, "asuka: (tvOS: an Apple TV app)")
 	}
 	if err := generateNatives(app); err != nil {
 		return err
@@ -139,7 +140,7 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 		if widgetProf, err = o.pickProfile(prof.team, cfg.widgetID(), cfg.IOS.WidgetProfile); err != nil {
 			return fmt.Errorf("the widget extension (platform/liveactivity's Live Activities): %v", err)
 		}
-		fmt.Printf("asuka: signing the widget extension with %q\n", widgetProf.name)
+		fmt.Fprintf(progress.Stdout, "asuka: signing the widget extension with %q\n", widgetProf.name)
 	}
 	// The Notification Service Extension (platform/push's rewrite), whose profile is
 	// known once the features are: signed with one of its own, likewise.
@@ -147,7 +148,7 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 		if notificationProf, err = o.pickProfile(prof.team, cfg.notificationID(), cfg.IOS.NotificationProfile); err != nil {
 			return fmt.Errorf("the Notification Service Extension (platform/push's rewrite): %v", err)
 		}
-		fmt.Printf("asuka: signing the Notification Service Extension with %q\n", notificationProf.name)
+		fmt.Fprintf(progress.Stdout, "asuka: signing the Notification Service Extension with %q\n", notificationProf.name)
 	}
 	bundle := filepath.Join(work, safeName(cfg.Name)+".app")
 	os.RemoveAll(bundle)
@@ -206,7 +207,7 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 	}
 	icon := cfg.Icon != "" || tc.tv() && cfg.TV.Banner != ""
 	if !icon && o.dev == nil {
-		fmt.Println("asuka: no icon in asuka.toml; the App Store needs one (1024×1024 PNG)")
+		fmt.Fprintln(progress.Stdout, "asuka: no icon in asuka.toml; the App Store needs one (1024×1024 PNG)")
 	}
 	if icon || cfg.splashOn() {
 		if err := tc.compileAssets(cfg, work, bundle, infoPath, icon); err != nil {
@@ -289,7 +290,7 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 	if !o.simulator {
 		identity = prof.identity
 	} else if identity == "-" && len(cfg.Shortcuts) > 0 {
-		fmt.Println("asuka: no Apple Development identity in the keychain: the app is signed ad hoc, and its shortcuts' App Intents won't run (Xcode › Settings › Accounts makes one)")
+		fmt.Fprintln(progress.Stdout, "asuka: no Apple Development identity in the keychain: the app is signed ad hoc, and its shortcuts' App Intents won't run (Xcode › Settings › Accounts makes one)")
 	}
 	if err := tc.signFrameworks(work, bundle, identity); err != nil {
 		return err
@@ -306,9 +307,9 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 		if dsyms, err := tc.writeSymbols(work, o.out, safeName(cfg.Name)); err != nil {
 			return err
 		} else if dsyms != "" {
-			fmt.Println("asuka:", dsyms, "(its symbols, for crash reports)")
+			fmt.Fprintln(progress.Stdout, "asuka:", dsyms, "(its symbols, for crash reports)")
 		}
-		fmt.Printf("asuka: %s in %.0fs (install: xcrun simctl install booted %s)\n", out, time.Since(start).Seconds(), out)
+		fmt.Fprintf(progress.Stdout, "asuka: %s in %.0fs (install: xcrun simctl install booted %s)\n", out, time.Since(start).Seconds(), out)
 		return nil
 	}
 	if err := prof.sign(tc, work, bundle, cfg.ID, cfg.associatedDomains(false), cfg.appGroup(), cfg.keychainGroup(prof.team), cfg); err != nil {
@@ -327,12 +328,12 @@ func buildIOS(app *asukaApp, o *buildOptions) error {
 		return err
 	}
 	if dsyms != "" {
-		fmt.Println("asuka:", dsyms, "(its symbols: upload them to your crash service; the .ipa has them for App Store Connect)")
+		fmt.Fprintln(progress.Stdout, "asuka:", dsyms, "(its symbols: upload them to your crash service; the .ipa has them for App Store Connect)")
 	}
-	fmt.Printf("asuka: %s in %.0fs\n", ipa, time.Since(start).Seconds())
+	fmt.Fprintf(progress.Stdout, "asuka: %s in %.0fs\n", ipa, time.Since(start).Seconds())
 	if prof.kind == "app-store" {
 		p := map[bool]string{true: platformTVOS, false: platformIOS}[tc.tv()]
-		fmt.Printf("asuka: asuka publish --target %s builds and uploads it to App Store Connect (or upload this one: asuka publish --target %s --file %s)\n", p, p, ipa)
+		fmt.Fprintf(progress.Stdout, "asuka: asuka publish --target %s builds and uploads it to App Store Connect (or upload this one: asuka publish --target %s --file %s)\n", p, p, ipa)
 	}
 	return nil
 }

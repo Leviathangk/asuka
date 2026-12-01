@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/asuka/internal/appbuild"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/check"
 	"github.com/egoist/asuka/lang/diag"
@@ -108,7 +109,7 @@ func cmdTest(args []string) error {
 	case "random":
 		tr.seed = uint64(time.Now().UnixNano())
 		if !jsonOut {
-			fmt.Printf("asuka: seed %d\n", tr.seed)
+			fmt.Fprintf(progress.Stdout, "asuka: seed %d\n", tr.seed)
 		}
 	default:
 		if tr.seed, err = strconv.ParseUint(seed, 10, 64); err != nil {
@@ -152,7 +153,7 @@ func cmdTest(args []string) error {
 			if i > 0 {
 				name = "[bin." + bins[i-1].Name + "]"
 			}
-			fmt.Printf("asuka: %s (%s)\n", name, relToCwd(t.Dir))
+			fmt.Fprintf(progress.Stdout, "asuka: %s (%s)\n", name, relToCwd(t.Dir))
 		}
 		var m *bytecode.Module
 		var cov *ir.Cover
@@ -180,11 +181,11 @@ func cmdTest(args []string) error {
 	if ran == 0 && len(targets) > 1 {
 		switch {
 		case tr.bench:
-			fmt.Println("asuka: no benches")
+			fmt.Fprintln(progress.Stdout, "asuka: no benches")
 		case tr.fuzz:
-			fmt.Println("asuka: no property tests")
+			fmt.Fprintln(progress.Stdout, "asuka: no property tests")
 		default:
-			fmt.Println("asuka: no test blocks")
+			fmt.Fprintln(progress.Stdout, "asuka: no test blocks")
 		}
 	}
 	if tr.coverage != nil {
@@ -208,9 +209,9 @@ func compileCover(p *appbuild.Project, platform target.Platform) (*bytecode.Modu
 	for _, d := range diags {
 		d = relDiag(base, d)
 		if jsonOut {
-			fmt.Println(d.Record(diag.Error).JSON())
+			fmt.Fprintln(progress.Stdout, d.Record(diag.Error).JSON())
 		} else {
-			fmt.Fprintln(os.Stderr, d.Format(diag.Error, ""))
+			fmt.Fprintln(progress.Stderr, d.Format(diag.Error, ""))
 		}
 	}
 	if err != nil {
@@ -274,9 +275,9 @@ func reportCompile(p *appbuild.Project, m *bytecode.Module, diags []check.Diagno
 	for _, d := range diags {
 		d = relDiag(base, d)
 		if jsonOut {
-			fmt.Println(d.Record(diag.Error).JSON())
+			fmt.Fprintln(progress.Stdout, d.Record(diag.Error).JSON())
 		} else {
-			fmt.Fprintln(os.Stderr, d.Format(diag.Error, ""))
+			fmt.Fprintln(progress.Stderr, d.Format(diag.Error, ""))
 		}
 	}
 	if err != nil {
@@ -305,7 +306,7 @@ func cmdRun(args []string) error {
 	var release bool
 	fs.String(&bin, "bin", 0, "", "the `program` to run: one of asuka.toml's [bin.<name>] (needed when there are several)")
 	fs.String(&pattern, "run", 0, "", "run only the tests whose names contain `text`")
-	fs.Bool(&release, "release", 0, "compile it as a release build is: @debug is false (it's true by default, as under asuka dev)")
+	fs.Bool(&release, "release", 0, "compile it as a release build is: @debug is false (it's true by default, as under asuka dev), on the core optimized as a release's")
 	variantFlags(fs)
 	if err := fs.parse(args); err != nil {
 		return err
@@ -314,6 +315,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	appbuild.Debug = !release
+	appbuild.ReleaseCore = release
 	path := fs.Arg(0)
 	if path == "" {
 		path = "."
@@ -368,7 +370,7 @@ func cmdRun(args []string) error {
 		testErr = runTests(m, p, pattern, "")
 	}
 	if m.App >= 0 {
-		if err := appbuild.ShowApp(m, os.Stdout); err != nil {
+		if err := appbuild.ShowApp(m, progress.Stdout); err != nil {
 			return err
 		}
 	}

@@ -341,6 +341,7 @@ ASUKA_SCRIPT="tap:Add;tap:Add" ASUKA_SNAPSHOT=shot.png asuka dev    # 先执行�
 
 - `asuka cache stats` 显示缓存的位置、大小，以及构建时在其中命中所需内容的次数。
 - `asuka cache clean` 清空缓存；之后的构建会重新编译所有内容。
+- 命令在编译或下载缓存里没有的内容时，终端会显示它正在做什么（正在编译的每个 C 文件、正在运行的每个工具，比如 `swiftc` 和 `xcodebuild`，以及 Gradle 的任务），完成后清除这些显示。所有命令都接受 `--quiet`（`-q`），加上后不显示任何进度。
 - 它还保存构建时生成的值（[文件里的值](language/declarations.md#文件里的值)）和 `asuka test` 通过的测试（[保留的结果](testing.md#保留的结果)），代码没变时这两样都不会重做。在构建时生成值需要核心的运行器，第一次会用你的 C 编译器构建它；没有 C 编译器时，`asuka check` 会提示一次，这些值改在应用启动时生成。
 - 缓存会保持在 10 GB 以内，优先删除最久没用到的内容。用 `ASUKA_CACHE_MAX` 设置别的上限（`ASUKA_CACHE_MAX=20G`、`500M`；`0` 表示不设上限），用 `ASUKA_CACHE` 把它放到别的位置。
 

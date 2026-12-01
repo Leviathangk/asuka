@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // App Store Connect's API: uploading a build (buildUploads, as Xcode
@@ -238,7 +240,7 @@ func (c *ascClient) do(method, path string, body, out any) error {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		if c.verbose {
-			fmt.Println("asuka:", method, u)
+			fmt.Fprintln(progress.Stdout, "asuka:", method, u)
 		}
 		resp, err := c.client.Do(req)
 		if err != nil {
@@ -591,7 +593,7 @@ func (c *ascClient) upload(appID, path, version, build string) (string, error) {
 	}, map[string]any{"buildUpload": to("buildUploads", up.Data.ID)}), &file); err != nil {
 		return "", err
 	}
-	fmt.Printf("asuka: uploading %s (%s)\n", filepath.Base(path), mb(st.Size()))
+	fmt.Fprintf(progress.Stdout, "asuka: uploading %s (%s)\n", filepath.Base(path), mb(st.Size()))
 	start := c.now()
 	err = c.sendParts(f, st.Size(), file.Data.Attributes.UploadOperations)
 	if err == nil {
@@ -611,7 +613,7 @@ func (c *ascClient) upload(appID, path, version, build string) (string, error) {
 		c.do(http.MethodDelete, "/v1/buildUploads/"+up.Data.ID, nil, nil)
 		return "", err
 	}
-	fmt.Printf("asuka: uploaded in %.0fs\n", c.now().Sub(start).Seconds())
+	fmt.Fprintf(progress.Stdout, "asuka: uploaded in %.0fs\n", c.now().Sub(start).Seconds())
 	return up.Data.ID, nil
 }
 
@@ -655,7 +657,7 @@ func (c *ascClient) sendParts(f *os.File, size int64, ops []ascUploadOp) error {
 					// Each fifth.
 					if pct := sent * 100 / total; pct/20 > shown/20 && pct < 100 {
 						shown = pct
-						fmt.Printf("asuka: %d%%\n", pct)
+						fmt.Fprintf(progress.Stdout, "asuka: %d%%\n", pct)
 					}
 				}
 				mu.Unlock()
@@ -733,11 +735,11 @@ func (c *ascClient) processed(appID, uploadID, version, build string) (string, e
 	waiting := func() {
 		if now := c.now(); now.Sub(report) >= 5*time.Minute {
 			report = now
-			fmt.Printf("asuka: still processing (%.0f minutes)\n", now.Sub(start).Minutes())
+			fmt.Fprintf(progress.Stdout, "asuka: still processing (%.0f minutes)\n", now.Sub(start).Minutes())
 		}
 		c.sleep(c.poll)
 	}
-	fmt.Println("asuka: App Store Connect is processing the build (minutes, usually; at times an hour or more)")
+	fmt.Fprintln(progress.Stdout, "asuka: App Store Connect is processing the build (minutes, usually; at times an hour or more)")
 	warned := false
 	buildID := ""
 	for buildID == "" {
@@ -748,7 +750,7 @@ func (c *ascClient) processed(appID, uploadID, version, build string) (string, e
 		s := up.Data.Attributes.State
 		if len(s.Warnings) > 0 && !warned {
 			warned = true
-			fmt.Printf("asuka: App Store Connect warns:%s\n", details(s.Warnings))
+			fmt.Fprintf(progress.Stdout, "asuka: App Store Connect warns:%s\n", details(s.Warnings))
 		}
 		switch s.State {
 		case "FAILED":
@@ -778,7 +780,7 @@ func (c *ascClient) processed(appID, uploadID, version, build string) (string, e
 		}
 		switch b.Data.Attributes.ProcessingState {
 		case "VALID":
-			fmt.Printf("asuka: processed in %.0f minutes\n", c.now().Sub(start).Minutes())
+			fmt.Fprintf(progress.Stdout, "asuka: processed in %.0f minutes\n", c.now().Sub(start).Minutes())
 			return buildID, nil
 		case "FAILED", "INVALID":
 			return "", fmt.Errorf("App Store Connect found build %s %s; Apple emails the account holder why", build, stateText(b.Data.Attributes.ProcessingState))
@@ -844,7 +846,7 @@ func (c *ascClient) testFlight(buildID string, groups []ascRes[ascBetaGroup]) er
 	external := false
 	for _, g := range groups {
 		if g.Attributes.IsInternalGroup && g.Attributes.HasAccessToAllBuilds {
-			fmt.Printf("asuka: %q has every build already\n", g.Attributes.Name)
+			fmt.Fprintf(progress.Stdout, "asuka: %q has every build already\n", g.Attributes.Name)
 			continue
 		}
 		add = append(add, ascRef{"betaGroups", g.ID})
@@ -865,7 +867,7 @@ func (c *ascClient) testFlight(buildID string, groups []ascRes[ascBetaGroup]) er
 		if err != nil {
 			return fmt.Errorf("giving the build to %s: %v", strings.Join(names, ", "), err)
 		}
-		fmt.Printf("asuka: TestFlight: the build is %s's\n", strings.Join(names, ", "))
+		fmt.Fprintf(progress.Stdout, "asuka: TestFlight: the build is %s's\n", strings.Join(names, ", "))
 	}
 	if !external {
 		return nil
@@ -874,14 +876,14 @@ func (c *ascClient) testFlight(buildID string, groups []ascRes[ascBetaGroup]) er
 		return err
 	}
 	if d.ExternalBuildState != "READY_FOR_BETA_SUBMISSION" {
-		fmt.Printf("asuka: TestFlight: for external testers, the build is %s\n", stateText(d.ExternalBuildState))
+		fmt.Fprintf(progress.Stdout, "asuka: TestFlight: for external testers, the build is %s\n", stateText(d.ExternalBuildState))
 		return nil
 	}
 	if err := c.do(http.MethodPost, "/v1/betaAppReviewSubmissions", data("betaAppReviewSubmissions", "", nil,
 		map[string]any{"build": to("builds", buildID)}), nil); err != nil {
 		return fmt.Errorf("sending the build to TestFlight's beta review (its test information, in App Store Connect › TestFlight, must be filled in): %v", err)
 	}
-	fmt.Println("asuka: TestFlight: sent to beta review, for the external groups")
+	fmt.Fprintln(progress.Stdout, "asuka: TestFlight: sent to beta review, for the external groups")
 	return nil
 }
 
@@ -918,7 +920,7 @@ func (c *ascClient) submitReview(appID, buildID, version string, notes map[strin
 			return fmt.Errorf("making version %s on the App Store: %v", version, err)
 		}
 		v = &made.Data
-		fmt.Printf("asuka: App Store: version %s made\n", version)
+		fmt.Fprintf(progress.Stdout, "asuka: App Store: version %s made\n", version)
 	} else {
 		switch s := v.Attributes.AppVersionState; {
 		case s == "WAITING_FOR_REVIEW" || s == "IN_REVIEW":
@@ -965,7 +967,7 @@ func (c *ascClient) submitReview(appID, buildID, version string, notes map[strin
 				version, strings.Join(empty, ", "), empty[0])
 		}
 	} else if len(notes) > 0 {
-		fmt.Println("asuka: App Store: a first version has no What's New; --notes went to TestFlight only")
+		fmt.Fprintln(progress.Stdout, "asuka: App Store: a first version has no What's New; --notes went to TestFlight only")
 	}
 	// The submission: the draft one, or the one with issues to answer,
 	// else a new one.
@@ -1000,6 +1002,6 @@ func (c *ascClient) submitReview(appID, buildID, version string, notes map[strin
 		map[string]any{"submitted": true}, nil), nil); err != nil {
 		return fmt.Errorf("submitting version %s for review: %v\nthe build is the version's: fill in what it lacks in App Store Connect, and submit it there", version, err)
 	}
-	fmt.Printf("asuka: App Store: version %s submitted for review\n", version)
+	fmt.Fprintf(progress.Stdout, "asuka: App Store: version %s submitted for review\n", version)
 	return nil
 }

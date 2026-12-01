@@ -301,6 +301,10 @@ type RunnerOptions struct {
 	// runs under Node: the VM and compiled C on 32-bit pointers, as a web
 	// build runs them. No sanitizers there.
 	Wasm32 bool
+	// Release links the core's release configuration (asuka run
+	// --release's) instead of its dev one; a build from the core's
+	// sources (Sanitize, FilC, Wasm32) has neither.
+	Release bool
 }
 
 // testFlags are a test build's (the runner's, a host test's): with
@@ -326,6 +330,9 @@ func testFlags(core string, sanitize bool) (flags, opt, link []string) {
 // RunnerFor is Runner built as o says.
 func RunnerFor(core string, o RunnerOptions) (string, error) {
 	defer ccache.Flush()
+	if !o.Sanitize && o.FilC == "" && !o.Wasm32 {
+		return runnerOfCore(core, o)
+	}
 	f := o.Foreign
 	cc, err := Find()
 	if o.FilC != "" {

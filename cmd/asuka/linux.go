@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/asuka/internal/appconfig"
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/distpkg"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 	"github.com/egoist/asuka/lang/target"
 )
@@ -178,7 +179,7 @@ func buildLinux(app *asukaApp, o *buildOptions) error {
 	if !pkgs[pkgFlatpak] {
 		os.Remove(manifest)
 	}
-	fmt.Printf("asuka: %s (linux/%s; it needs GTK 4.14 and libadwaita 1.5 or later)\n", filepath.Join(out, "bin", exe), arch)
+	fmt.Fprintf(progress.Stdout, "asuka: %s (linux/%s; it needs GTK 4.14 and libadwaita 1.5 or later)\n", filepath.Join(out, "bin", exe), arch)
 	tgz := releaseFile(app, o, "linux", arch, ".tar.gz")
 	if pkgs[pkgTarGz] || u != nil || o.publishing {
 		if err := tarGz(out, tgz); err != nil {
@@ -205,9 +206,9 @@ func buildLinux(app *asukaApp, o *buildOptions) error {
 		}
 	}
 	if pkgs[pkgTarGz] {
-		fmt.Printf("asuka: %s, to install: tar -xzf %s --strip-components=1 -C ~/.local\n", tgz, filepath.Base(tgz))
+		fmt.Fprintf(progress.Stdout, "asuka: %s, to install: tar -xzf %s --strip-components=1 -C ~/.local\n", tgz, filepath.Base(tgz))
 		if mimePackage(app.cfg.fileTypes()) != "" {
-			fmt.Println("asuka: then update-mime-database ~/.local/share/mime and update-desktop-database ~/.local/share/applications, for its file types (a package manager and Flatpak do it themselves)")
+			fmt.Fprintln(progress.Stdout, "asuka: then update-mime-database ~/.local/share/mime and update-desktop-database ~/.local/share/applications, for its file types (a package manager and Flatpak do it themselves)")
 		}
 	} else {
 		os.Remove(tgz) // only the update's
@@ -215,11 +216,11 @@ func buildLinux(app *asukaApp, o *buildOptions) error {
 	for _, f := range made {
 		switch filepath.Ext(f) {
 		case ".deb":
-			fmt.Printf("asuka: %s, for Debian and Ubuntu: sudo apt install ./%s\n", f, filepath.Base(f))
+			fmt.Fprintf(progress.Stdout, "asuka: %s, for Debian and Ubuntu: sudo apt install ./%s\n", f, filepath.Base(f))
 		case ".rpm":
-			fmt.Printf("asuka: %s, for Fedora: sudo dnf install ./%s\n", f, filepath.Base(f))
+			fmt.Fprintf(progress.Stdout, "asuka: %s, for Fedora: sudo dnf install ./%s\n", f, filepath.Base(f))
 		case ".AppImage":
-			fmt.Printf("asuka: %s, an AppImage: run it\n", f)
+			fmt.Fprintf(progress.Stdout, "asuka: %s, an AppImage: run it\n", f)
 		}
 	}
 	if pkgs[pkgFlatpak] {
@@ -231,20 +232,20 @@ func buildLinux(app *asukaApp, o *buildOptions) error {
 			return fmt.Errorf("the Flatpak: %w", err)
 		}
 		if bundle != "" {
-			fmt.Printf("asuka: %s, a Flatpak: flatpak install --user %s (its runtime from Flathub)\n", bundle, filepath.Base(bundle))
+			fmt.Fprintf(progress.Stdout, "asuka: %s, a Flatpak: flatpak install --user %s (its runtime from Flathub)\n", bundle, filepath.Base(bundle))
 		} else {
-			fmt.Printf("asuka: %s, a Flatpak's manifest; no bundle: %s. With flatpak-builder: flatpak-builder --user --install-deps-from=flathub --repo=repo build %s, then flatpak build-bundle repo %s %s stable\n",
+			fmt.Fprintf(progress.Stdout, "asuka: %s, a Flatpak's manifest; no bundle: %s. With flatpak-builder: flatpak-builder --user --install-deps-from=flathub --repo=repo build %s, then flatpak build-bundle repo %s %s stable\n",
 				manifest, why, filepath.Base(manifest), filepath.Base(releaseFile(app, o, "linux", arch, ".flatpak")), app.bundleID)
 		}
 		if strings.Count(app.bundleID, ".") < 2 {
-			fmt.Printf("asuka: Flathub wants an ID of three parts or more (com.example.%s), not %s\n", exe, app.bundleID)
+			fmt.Fprintf(progress.Stdout, "asuka: Flathub wants an ID of three parts or more (com.example.%s), not %s\n", exe, app.bundleID)
 		}
 	}
 	l := app.cfg.Linux
 	if l.Summary == "" || l.Description == "" || l.License == "" || l.Developer == "" {
-		fmt.Println("asuka: software centers and Flathub want linux.summary, description, license and developer in asuka.toml (the AppStream metainfo's)")
+		fmt.Fprintln(progress.Stdout, "asuka: software centers and Flathub want linux.summary, description, license and developer in asuka.toml (the AppStream metainfo's)")
 	} else if pkgs[pkgFlatpak] && len(l.Screenshots) == 0 {
-		fmt.Println("asuka: Flathub wants a screenshot of the app: linux.screenshots in asuka.toml")
+		fmt.Fprintln(progress.Stdout, "asuka: Flathub wants a screenshot of the app: linux.screenshots in asuka.toml")
 	}
 	return nil
 }

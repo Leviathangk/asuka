@@ -1532,12 +1532,12 @@ bool ak_uitest_disabled(ak_uitest *a, ak_span text, bool *out, ak_buf *err) {
 	return true;
 }
 
-// near is the view of kind k that label names: one of kind k that shows
+// near_view is the view of kind k that label names: one of kind k that shows
 // label itself (its accessibility label, a field's placeholder), else the
 // one next to a view that shows it, as a user reads a form: on its line,
 // or below it; or the one in a view that shows it (a view labelled for
 // the control it holds).
-static ak_fake_view *near(ak_uitest *a, ak_span label, ak_view_kind k, ak_buf *err) {
+static ak_fake_view *near_view(ak_uitest *a, ak_span label, ak_view_kind k, ak_buf *err) {
 	target_vec ts = {0};
 	targets_in_reach(a, label, &ts);
 	ak_fake_view *found = NULL;
@@ -1626,7 +1626,7 @@ bool ak_uitest_type(ak_uitest *a, ak_span text, ak_span label, ak_buf *err) {
 		return settled(a, err);
 	}
 	if (label.len) {
-		f = near(a, label, AK_KIND_TEXT_FIELD, err);
+		f = near_view(a, label, AK_KIND_TEXT_FIELD, err);
 		if (!f) return false;
 	} else if (!f) {
 		return failure(a, err, "type: no field to type in%.*s; tap one, or name it", sp(""));
@@ -1653,7 +1653,7 @@ bool ak_uitest_submit(ak_uitest *a, ak_span label, ak_buf *err) {
 		return settled(a, err);
 	}
 	if (label.len) {
-		ak_fake_view *f = near(a, label, AK_KIND_TEXT_FIELD, err);
+		ak_fake_view *f = near_view(a, label, AK_KIND_TEXT_FIELD, err);
 		if (!f) return false;
 		focus(a, f);
 	}
@@ -1676,7 +1676,7 @@ bool ak_uitest_submit(ak_uitest *a, ak_span label, ak_buf *err) {
 // ak_uitest_toggle flips the switch (or checkbox) label names: one with
 // that accessibility label, or the one next to a text.
 bool ak_uitest_toggle(ak_uitest *a, ak_span label, ak_buf *err) {
-	ak_fake_view *v = near(a, label, AK_KIND_TOGGLE, err);
+	ak_fake_view *v = near_view(a, label, AK_KIND_TOGGLE, err);
 	if (!v) return false;
 	if (disabled_view(v)) return failure(a, err, "the switch \"%.*s\" is disabled", label);
 	ak_fake_flip(a->f, v);
@@ -1685,7 +1685,7 @@ bool ak_uitest_toggle(ak_uitest *a, ak_span label, ak_buf *err) {
 
 // ak_uitest_slide moves the slider label names (as toggle) to value.
 bool ak_uitest_slide(ak_uitest *a, ak_span label, double value, ak_buf *err) {
-	ak_fake_view *v = near(a, label, AK_KIND_SLIDER, err);
+	ak_fake_view *v = near_view(a, label, AK_KIND_SLIDER, err);
 	if (!v) return false;
 	if (disabled_view(v)) return failure(a, err, "the slider \"%.*s\" is disabled", label);
 	ak_fake_slide(a->f, v, value);
@@ -1696,7 +1696,7 @@ bool ak_uitest_slide(ak_uitest *a, ak_span label, double value, ak_buf *err) {
 // toggle finds it); pick_date an instant (Unix milliseconds) in the
 // DatePicker.
 bool ak_uitest_pick_color(ak_uitest *a, ak_span label, ak_color color, ak_buf *err) {
-	ak_fake_view *v = near(a, label, AK_KIND_COLOR_PICKER, err);
+	ak_fake_view *v = near_view(a, label, AK_KIND_COLOR_PICKER, err);
 	if (!v) return false;
 	if (disabled_view(v)) return failure(a, err, "the color picker \"%.*s\" is disabled", label);
 	ak_fake_pick_color(a->f, v, color);
@@ -1704,7 +1704,7 @@ bool ak_uitest_pick_color(ak_uitest *a, ak_span label, ak_color color, ak_buf *e
 }
 
 bool ak_uitest_pick_date(ak_uitest *a, ak_span label, int64_t ms, ak_buf *err) {
-	ak_fake_view *v = near(a, label, AK_KIND_DATE_PICKER, err);
+	ak_fake_view *v = near_view(a, label, AK_KIND_DATE_PICKER, err);
 	if (!v) return false;
 	if (disabled_view(v)) return failure(a, err, "the date picker \"%.*s\" is disabled", label);
 	ak_fake_pick_date(a->f, v, ms);
@@ -1714,7 +1714,7 @@ bool ak_uitest_pick_date(ak_uitest *a, ak_span label, int64_t ms, ak_buf *err) {
 // ak_uitest_pick_range chooses the days start to end (Unix
 // milliseconds) in the DateRangePicker label names (as toggle finds it).
 bool ak_uitest_pick_range(ak_uitest *a, ak_span label, int64_t start, int64_t end, ak_buf *err) {
-	ak_fake_view *v = near(a, label, AK_KIND_DATE_RANGE_PICKER, err);
+	ak_fake_view *v = near_view(a, label, AK_KIND_DATE_RANGE_PICKER, err);
 	if (!v) return false;
 	if (disabled_view(v)) return failure(a, err, "the date range picker \"%.*s\" is disabled", label);
 	ak_fake_pick_range(a->f, v, start, end);

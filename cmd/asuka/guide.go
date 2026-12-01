@@ -5,9 +5,9 @@ package main
 import (
 	"embed"
 	"fmt"
-	"os"
 	"slices"
 
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/diag"
 )
 
@@ -40,7 +40,7 @@ func cmdGuide(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("<!-- asuka %s -->\n", version)
-	_, err = os.Stdout.Write(b)
+	fmt.Fprintf(progress.Stdout, "<!-- asuka %s -->\n", version)
+	_, err = progress.Stdout.Write(b)
 	return err
 }

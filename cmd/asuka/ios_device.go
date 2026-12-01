@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/internal/usbmux"
 )
 
@@ -411,7 +412,7 @@ func (s *devSigner) profile(id string) (*profile, error) {
 			if err != nil {
 				return nil, perr
 			}
-			fmt.Fprintln(os.Stderr, "asuka:", perr) // the profile there may do
+			fmt.Fprintln(progress.Stderr, "asuka:", perr) // the profile there may do
 		}
 		p, err = pickProfileFor(s.team, id, "", "development", s.udid)
 		if err == nil {
@@ -444,7 +445,7 @@ func (s *devSigner) goWithout(id string, missing []string) {
 	}
 	if key := strings.Join(missing, ","); !s.told[key] {
 		s.told[key] = true
-		fmt.Printf("asuka: the team's profile for %s lacks %s: the player on this device goes without them\n", id, strings.Join(missing, ", "))
+		fmt.Fprintf(progress.Stdout, "asuka: the team's profile for %s lacks %s: the player on this device goes without them\n", id, strings.Join(missing, ", "))
 	}
 }
 
@@ -473,7 +474,7 @@ func (s *devSigner) provision() error {
 	for _, t := range targets {
 		ids = append(ids, t.id)
 	}
-	fmt.Printf("asuka: making development profiles for %s with Xcode (team %s)\n", strings.Join(ids, ", "), s.team)
+	fmt.Fprintf(progress.Stdout, "asuka: making development profiles for %s with Xcode (team %s)\n", strings.Join(ids, ", "), s.team)
 	err := s.xcodebuild(targets)
 	if err != nil && s.optional && !s.bare {
 		// The player: a team without some capability (a free one) can
@@ -508,7 +509,7 @@ func (s *devSigner) xcodebuild(targets []provisionTarget) error {
 			"-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"}, auth...)
 		args = append(args, "build")
 		if s.verbose {
-			fmt.Fprintln(os.Stderr, "+ xcodebuild", strings.Join(args, " "))
+			fmt.Fprintln(progress.Stderr, "+ xcodebuild", strings.Join(args, " "))
 		}
 		c := exec.Command("xcodebuild", args...)
 		c.Dir = dir
@@ -535,7 +536,7 @@ func xcodebuildAuth(cfg *appConfig, dir string) []string {
 	key, err := loadASCKey(cfg)
 	if err != nil || len(key.p8) == 0 {
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "asuka:", err)
+			fmt.Fprintln(progress.Stderr, "asuka:", err)
 		}
 		return nil
 	}
@@ -661,7 +662,7 @@ func writeProvisionProject(dir, team string, targets []provisionTarget) (string,
 // devicectlRun runs devicectl, its output shown with -v.
 func devicectlRun(verbose bool, args ...string) error {
 	if verbose {
-		fmt.Fprintln(os.Stderr, "+ xcrun devicectl", strings.Join(args, " "))
+		fmt.Fprintln(progress.Stderr, "+ xcrun devicectl", strings.Join(args, " "))
 	}
 	out, err := exec.Command("xcrun", append([]string{"devicectl"}, args...)...).CombinedOutput()
 	if err != nil {
@@ -750,7 +751,7 @@ func devIOSDevice(app *asukaApp, o *devOptions, d *iosDevice, stop <-chan os.Sig
 	if how != "" {
 		how = ", over " + how
 	}
-	fmt.Printf("asuka: %s on %s%s, signed by team %s\n", app.name, d, how, team)
+	fmt.Fprintf(progress.Stdout, "asuka: %s on %s%s, signed by team %s\n", app.name, d, how, team)
 	work, err := workDir(app, "ios-device")
 	if err != nil {
 		return err
@@ -793,7 +794,7 @@ func devIOSDevice(app *asukaApp, o *devOptions, d *iosDevice, stop <-chan os.Sig
 				return err
 			}
 			os.WriteFile(marker, []byte(sum), 0o644)
-			fmt.Printf("asuka: the player built and installed in %.1fs\n", time.Since(start).Seconds())
+			fmt.Fprintf(progress.Stdout, "asuka: the player built and installed in %.1fs\n", time.Since(start).Seconds())
 		}
 		if pid != 0 {
 			terminateOnDevice(d, pid)
@@ -808,7 +809,7 @@ func devIOSDevice(app *asukaApp, o *devOptions, d *iosDevice, stop <-chan os.Sig
 		go func() {
 			time.Sleep(15 * time.Second)
 			if loop.srv.Players() == 0 {
-				fmt.Printf("asuka: the player hasn't connected yet: plug %s in, or put it on this Mac's network (%s), allowed to find devices on it (tap Allow when it asks, or its Settings › Apps › %s › Local Network), and let asuka take connections through this Mac's firewall\n", d.Name, addr, app.displayName())
+				fmt.Fprintf(progress.Stdout, "asuka: the player hasn't connected yet: plug %s in, or put it on this Mac's network (%s), allowed to find devices on it (tap Allow when it asks, or its Settings › Apps › %s › Local Network), and let asuka take connections through this Mac's firewall\n", d.Name, addr, app.displayName())
 			}
 		}()
 		return nil

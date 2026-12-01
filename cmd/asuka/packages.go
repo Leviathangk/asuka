@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/asuka/internal/cbuild"
 	"github.com/egoist/asuka/internal/distpkg"
+	"github.com/egoist/asuka/internal/progress"
 	iupdate "github.com/egoist/asuka/internal/update"
 )
 
@@ -274,7 +275,7 @@ func writeLinuxPackages(app *asukaApp, o *buildOptions, pkgs map[string]bool, pr
 				return nil, err
 			}
 			if key != nil {
-				fmt.Printf("asuka: %s: signed with the key %s (%s)\n", filepath.Base(f), key.Fingerprint(), key.UserID())
+				fmt.Fprintf(progress.Stdout, "asuka: %s: signed with the key %s (%s)\n", filepath.Base(f), key.Fingerprint(), key.UserID())
 			}
 			written = append(written, f)
 		}
@@ -289,7 +290,7 @@ func writeLinuxPackages(app *asukaApp, o *buildOptions, pkgs map[string]bool, pr
 			return nil, err
 		}
 		if key != nil {
-			fmt.Printf("asuka: %s: signed with the key %s (%s)\n", filepath.Base(f), key.Fingerprint(), key.UserID())
+			fmt.Fprintf(progress.Stdout, "asuka: %s: signed with the key %s (%s)\n", filepath.Base(f), key.Fingerprint(), key.UserID())
 		}
 		written = append(written, f)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/asuka/internal/cachedir"
 	"github.com/egoist/asuka/internal/ccache"
+	"github.com/egoist/asuka/internal/progress"
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/appconfig"
@@ -131,7 +132,7 @@ func (a *asukaApp) refresh() {
 	a.uses = a.proj.Uses(a.platform)
 	deps := a.deps()
 	if err := a.cfg.depManifests(a.packageDirs(), a.uses); err != nil {
-		fmt.Fprintln(os.Stderr, "asuka:", err)
+		fmt.Fprintln(progress.Stderr, "asuka:", err)
 	}
 	a.cfg.permissionsFor(deps)
 	a.cfg.videoExtras(a.uses)
@@ -160,7 +161,7 @@ func (a *asukaApp) compileShown(platform target.Platform, shown map[string]bool)
 	m, diags, err := a.proj.Compile(platform)
 	for _, d := range diags {
 		if !shown[d.String()] {
-			fmt.Fprintln(os.Stderr, relDiag(a.dir, d).Format(diag.Error, ""))
+			fmt.Fprintln(progress.Stderr, relDiag(a.dir, d).Format(diag.Error, ""))
 		}
 	}
 	if err != nil {

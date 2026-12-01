@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // keepReverse keeps the device serial's port reaching this computer's
@@ -27,9 +29,9 @@ func keepReverse(tc *androidToolchain, serial, port string) (stop func()) {
 	return followAdb(adbServerAddr(), serial, func() {
 		out, err := exec.Command(tc.adb, "-s", serial, "reverse", "tcp:"+port, "tcp:"+port).CombinedOutput()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "asuka: adb reverse on %s: %v %s\n", serial, err, strings.TrimSpace(string(out)))
+			fmt.Fprintf(progress.Stderr, "asuka: adb reverse on %s: %v %s\n", serial, err, strings.TrimSpace(string(out)))
 		} else if tc.verbose {
-			fmt.Fprintf(os.Stderr, "+ adb -s %s reverse tcp:%s tcp:%s (the device is back)\n", serial, port, port)
+			fmt.Fprintf(progress.Stderr, "+ adb -s %s reverse tcp:%s tcp:%s (the device is back)\n", serial, port, port)
 		}
 	}, func() { exec.Command(tc.adb, "start-server").Run() })
 }

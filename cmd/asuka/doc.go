@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/pkgs"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/check"
 	"github.com/egoist/asuka/lang/compile"
 	"github.com/egoist/asuka/lang/doc"
@@ -58,7 +59,7 @@ func cmdDoc(args []string) error {
 		text = d.Markdown(2)
 	}
 	if out == "" {
-		_, err := io.WriteString(os.Stdout, text)
+		_, err := io.WriteString(progress.Stdout, text)
 		return err
 	}
 	return os.WriteFile(out, []byte(text), 0o644)

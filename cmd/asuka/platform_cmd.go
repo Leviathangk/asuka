@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/asuka/internal/guide"
 	"github.com/egoist/asuka/internal/nativegen"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // cmdPlatform is asuka platform: generate, the glue between a platform
@@ -34,7 +35,7 @@ func cmdPlatform(args []string) error {
 	case "add":
 		return platformAddCmd(args[1:])
 	case "-h", "--help", "help":
-		fmt.Println(use)
+		fmt.Fprintln(progress.Stdout, use)
 		return errHelp
 	}
 	return errors.New(use)
@@ -120,7 +121,7 @@ func platformGenerateCmd(args []string) error {
 			return err
 		}
 		for _, w := range wrote {
-			fmt.Printf("asuka: wrote %s\n", filepath.Join(rel(d), w))
+			fmt.Fprintf(progress.Stdout, "asuka: wrote %s\n", filepath.Join(rel(d), w))
 		}
 	}
 	if len(stale) > 0 {
@@ -162,20 +163,20 @@ func platformAddCmd(args []string) error {
 	}
 	for _, project := range projects {
 		if nativegen.HasPlatform(dir, project) {
-			fmt.Printf("asuka: %s has its %s project already\n", rel(mustAbs(dir)), project)
+			fmt.Fprintf(progress.Stdout, "asuka: %s has its %s project already\n", rel(mustAbs(dir)), project)
 			continue
 		}
 		if err := makeProject(dir, p, project); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: made %s's %s project\n", rel(mustAbs(dir)), project)
+		fmt.Fprintf(progress.Stdout, "asuka: made %s's %s project\n", rel(mustAbs(dir)), project)
 	}
 	wrote, err := nativegen.Write(p)
 	if err != nil {
 		return err
 	}
 	for _, w := range wrote {
-		fmt.Printf("asuka: wrote %s\n", filepath.Join(rel(mustAbs(dir)), w))
+		fmt.Fprintf(progress.Stdout, "asuka: wrote %s\n", filepath.Join(rel(mustAbs(dir)), w))
 	}
 	return nil
 }
@@ -249,7 +250,7 @@ test "greets" {
 	if err := os.WriteFile(filepath.Join(dir, name+".asuka"), []byte(src), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("asuka: made %s\n\n  cd %s\n  asuka test    # its test blocks\n", dir, dir)
+	fmt.Fprintf(progress.Stdout, "asuka: made %s\n\n  cd %s\n  asuka test    # its test blocks\n", dir, dir)
 	return nil
 }
 
@@ -266,7 +267,7 @@ func makeProject(dir string, p *nativegen.Package, project string) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: wrote %s\n", filepath.Join(rel))
+		fmt.Fprintf(progress.Stdout, "asuka: wrote %s\n", filepath.Join(rel))
 		return os.WriteFile(path, []byte(content), 0o644)
 	}
 	switch project {

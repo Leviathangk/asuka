@@ -16,6 +16,7 @@ import (
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/cbuild"
+	"github.com/egoist/asuka/internal/progress"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/lang/target"
 )
@@ -75,7 +76,7 @@ func (c *appConfig) dropWatchExtensions() {
 	}
 	if len(left) > 0 && !c.tvToldDropped {
 		c.tvToldDropped = true
-		fmt.Printf("asuka: watchOS has no %s: the watch app goes without\n", strings.Join(left, ", "))
+		fmt.Fprintf(progress.Stdout, "asuka: watchOS has no %s: the watch app goes without\n", strings.Join(left, ", "))
 	}
 }
 
@@ -301,16 +302,16 @@ func buildWatch(app *asukaApp, o *buildOptions) error {
 		if stubProf, err = pickProfileOn(prof.team, cfg.ID, cfg.IOS.Profile, o.distribution, "", "iOS"); err != nil {
 			return fmt.Errorf("the watch-only app's iOS stub (%s): %v", cfg.ID, err)
 		}
-		fmt.Printf("asuka: signing its iOS stub with %q\n", stubProf.name)
+		fmt.Fprintf(progress.Stdout, "asuka: signing its iOS stub with %q\n", stubProf.name)
 	}
-	fmt.Printf("asuka: building %s %s (%d) for %s\n", cfg.Name, cfg.Version, cfg.Build, map[bool]string{true: "the watch simulator", false: "Apple Watch"}[o.simulator])
+	fmt.Fprintf(progress.Stdout, "asuka: building %s %s (%d) for %s\n", cfg.Name, cfg.Version, cfg.Build, map[bool]string{true: "the watch simulator", false: "Apple Watch"}[o.simulator])
 	w, err := makeWatchApp(app, o.simulator, prof, o.verbose)
 	if err != nil {
 		return err
 	}
 	tc, work, bundle := w.tc, w.work, w.bundle
 	if cfg.Icon == "" {
-		fmt.Println("asuka: no icon in asuka.toml; the App Store needs one (1024×1024 PNG)")
+		fmt.Fprintln(progress.Stdout, "asuka: no icon in asuka.toml; the App Store needs one (1024×1024 PNG)")
 	}
 	if o.simulator {
 		out := filepath.Join(o.out, filepath.Base(bundle))
@@ -318,7 +319,7 @@ func buildWatch(app *asukaApp, o *buildOptions) error {
 		if err := tc.run(work, nil, "ditto", bundle, out); err != nil {
 			return err
 		}
-		fmt.Printf("asuka: %s in %.0fs (install: xcrun simctl install <watch simulator> %s)\n", out, time.Since(start).Seconds(), out)
+		fmt.Fprintf(progress.Stdout, "asuka: %s in %.0fs (install: xcrun simctl install <watch simulator> %s)\n", out, time.Since(start).Seconds(), out)
 		return nil
 	}
 	stub, err := tc.watchStub(app, work, bundle)
@@ -339,11 +340,11 @@ func buildWatch(app *asukaApp, o *buildOptions) error {
 	if dsyms, err := tc.writeSymbols(work, o.out, safeName(cfg.Name)); err != nil {
 		return err
 	} else if dsyms != "" {
-		fmt.Println("asuka:", dsyms, "(its symbols: upload them to your crash service)")
+		fmt.Fprintln(progress.Stdout, "asuka:", dsyms, "(its symbols: upload them to your crash service)")
 	}
-	fmt.Printf("asuka: %s in %.0fs\n", ipa, time.Since(start).Seconds())
+	fmt.Fprintf(progress.Stdout, "asuka: %s in %.0fs\n", ipa, time.Since(start).Seconds())
 	if prof.kind == "app-store" {
-		fmt.Printf("asuka: asuka publish --target watchos builds and uploads it to App Store Connect (or upload this one: asuka publish --target watchos --file %s)\n", ipa)
+		fmt.Fprintf(progress.Stdout, "asuka: asuka publish --target watchos builds and uploads it to App Store Connect (or upload this one: asuka publish --target watchos --file %s)\n", ipa)
 	}
 	return nil
 }
@@ -355,7 +356,7 @@ func pickWatchProfile(cfg *appConfig, team, want, distribution string) (*profile
 	if err != nil {
 		return nil, fmt.Errorf("the watch app (%s): %v", watchBundleID(cfg.ID), err)
 	}
-	fmt.Printf("asuka: signing the watch app with %q (%s, team %s) as %s\n", prof.name, prof.kind, prof.team, prof.identityName)
+	fmt.Fprintf(progress.Stdout, "asuka: signing the watch app with %q (%s, team %s) as %s\n", prof.name, prof.kind, prof.team, prof.identityName)
 	return prof, nil
 }
 
@@ -512,7 +513,7 @@ func embedWatchWidgets(app *asukaApp, sdkName, work, bundle, id string, prof *pr
 	if err != nil {
 		return fmt.Errorf("the watch's widget extension (%s): %v", wid, err)
 	}
-	fmt.Printf("asuka: signing the watch's widget extension with %q\n", wprof.name)
+	fmt.Fprintf(progress.Stdout, "asuka: signing the watch's widget extension with %q\n", wprof.name)
 	return wprof.sign(tc, work, appex, wid, nil, cfg.appGroup(), "", nil)
 }
 
@@ -522,7 +523,7 @@ func embedWatchWidgets(app *asukaApp, sdkName, work, bundle, id string, prof *pr
 // watch apps), its symbols beside the iPhone app's in work: before the
 // iPhone app is signed, whose signature seals it.
 func embedCompanionWatch(app *asukaApp, simulator bool, prof *profile, verbose bool, work, bundle string) error {
-	fmt.Println("asuka: building its watch app")
+	fmt.Fprintln(progress.Stdout, "asuka: building its watch app")
 	w, err := makeWatchApp(app, simulator, prof, verbose)
 	if err != nil {
 		return fmt.Errorf("the watch app: %w", err)
@@ -758,7 +759,7 @@ func pickWatchSimulator(want string) (*simDevice, error) {
 		return nil, fmt.Errorf("no Apple Watch simulator %q (see xcrun simctl list devices)", want)
 	}
 	if pick.State != "Booted" {
-		fmt.Printf("asuka: booting %s\n", pick.Name)
+		fmt.Fprintf(progress.Stdout, "asuka: booting %s\n", pick.Name)
 		start := time.Now()
 		if pick.State != "Booting" {
 			if out, err := exec.Command("xcrun", "simctl", "boot", pick.UDID).CombinedOutput(); err != nil && !strings.Contains(string(out), "current state: Boot") {
@@ -767,7 +768,7 @@ func pickWatchSimulator(want string) (*simDevice, error) {
 		}
 		exec.Command("xcrun", "simctl", "bootstatus", pick.UDID, "-b").Run()
 		showSimulator(pick.UDID)
-		fmt.Printf("asuka: %s booted in %.1fs\n", pick.Name, time.Since(start).Seconds())
+		fmt.Fprintf(progress.Stdout, "asuka: %s booted in %.1fs\n", pick.Name, time.Since(start).Seconds())
 	}
 	return pick, nil
 }
@@ -832,7 +833,7 @@ func devWatchOS(dir string, o *devOptions, stop <-chan os.Signal) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("asuka: %s on %s (%s)\n", app.name, sim.Name, sim.UDID)
+	fmt.Fprintf(progress.Stdout, "asuka: %s on %s (%s)\n", app.name, sim.Name, sim.UDID)
 	loop, err := newDevLoop(app, "127.0.0.1:0")
 	if err != nil {
 		return err

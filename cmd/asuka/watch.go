@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/asuka/internal/appbuild"
 	"github.com/egoist/asuka/internal/fswatch"
+	"github.com/egoist/asuka/internal/progress"
 )
 
 // watcher notices changes to an app: its sources (.asuka), which asuka
@@ -226,7 +227,7 @@ func (u *wakeup) follow(w *fswatch.Watcher) {
 
 func (u *wakeup) poll(root string, err error) {
 	u.polling.Do(func() {
-		fmt.Fprintf(os.Stderr, "asuka: looking for changes every %v: can't watch %s: %v\n", pollEvery, root, err)
+		fmt.Fprintf(progress.Stderr, "asuka: looking for changes every %v: can't watch %s: %v\n", pollEvery, root, err)
 		go func() {
 			for range time.Tick(pollEvery) {
 				select {

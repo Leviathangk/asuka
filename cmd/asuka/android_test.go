@@ -74,7 +74,7 @@ func TestAndroidToolchainWindows(t *testing.T) {
 	if want := filepath.Join(src, "gradlew.bat"); name != want {
 		t.Errorf("gradle: %q, want %q", name, want)
 	}
-	if want := []string{"-q", ":app:bundleRelease"}; !slices.Equal(args, want) {
+	if want := []string{"--console=plain", ":app:bundleRelease"}; !slices.Equal(args, want) {
 		t.Errorf("gradle's arguments: %q, want %q", args, want)
 	}
 	for _, want := range []string{
