@@ -78,6 +78,27 @@ func Units(t cbuild.Target) ([]cbuild.Unit, error) {
 	return units, nil
 }
 
+// MuslUnits are the C a release prebuilds for a Linux program linked
+// statically with musl (cbuild.Musl, cbuild.MuslVariant): what such a
+// program links, the core's and the std and sdk packages' own C
+// (platform/sqlite's SQLite); one that needs a host or the system's
+// libraries is linked with glibc instead (ProgramExe).
+func MuslUnits(t cbuild.Target) ([]cbuild.Unit, error) {
+	core, err := cbuild.CoreDir()
+	if err != nil {
+		return nil, err
+	}
+	units := []cbuild.Unit{cbuild.CoreUnit(core)}
+	for _, d := range StdCDirs() {
+		u, _, err := StdC(d, t)
+		if err != nil {
+			return nil, err
+		}
+		units = append(units, u)
+	}
+	return units, nil
+}
+
 // StdDesktopDirs are the std and sdk packages with C for the desktops
 // (their desktop/).
 func StdDesktopDirs() []string {

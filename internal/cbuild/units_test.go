@@ -4,14 +4,20 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
-// fakeCC is a compiler that only says its target (-dumpmachine).
-func fakeCC(t *testing.T, machine string) Compiler {
+// fakeCC is a compiler that only says its target (-dumpmachine) and,
+// asked for its macros (-dM -E), whether its C library is glibc.
+func fakeCC(t *testing.T, machine string, glibc bool) Compiler {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "cc")
-	os.WriteFile(p, []byte("#!/bin/sh\necho "+machine+"\n"), 0o755)
+	macros := "#define __STDC__ 1"
+	if glibc {
+		macros += "\n#define __GLIBC__ 2"
+	}
+	os.WriteFile(p, []byte("#!/bin/sh\ncat >/dev/null\ncase \"$1\" in -dumpmachine) echo "+machine+";; *) printf '"+strings.ReplaceAll(macros, "\n", "\\n")+"\\n';; esac\n"), 0o755)
 	return Compiler{Path: p}
 }
 
@@ -23,8 +29,11 @@ func TestPrebuiltLinks(t *testing.T) {
 		t.Skip("the fake compilers are shell scripts")
 	}
 	linux, windows := Target{OS: "linux", Arch: "amd64"}, Target{OS: "windows", Arch: "amd64"}
-	gnu, clangGNU, musl := fakeCC(t, "x86_64-linux-gnu"), fakeCC(t, "x86_64-pc-linux-gnu"), fakeCC(t, "x86_64-alpine-linux-musl")
-	msvc := fakeCC(t, "x86_64-pc-windows-msvc")
+	gnu, clangGNU, musl := fakeCC(t, "x86_64-linux-gnu", true), fakeCC(t, "x86_64-pc-linux-gnu", true), fakeCC(t, "x86_64-alpine-linux-musl", false)
+	// Fedora's and openSUSE's GCC: glibc, though their targets' names
+	// don't end in -gnu.
+	fedora, suse := fakeCC(t, "x86_64-redhat-linux", true), fakeCC(t, "x86_64-suse-linux", true)
+	msvc := fakeCC(t, "x86_64-pc-windows-msvc", false)
 	zig := Compiler{Path: "/opt/zig/zig", Args: []string{"cc"}}
 	for _, c := range []struct {
 		target Target
@@ -35,6 +44,8 @@ func TestPrebuiltLinks(t *testing.T) {
 		{linux, zig, "zig", true},
 		{linux, gnu, "zig", true},
 		{linux, clangGNU, "zig", true},
+		{linux, fedora, "zig", true},
+		{linux, suse, "zig", true},
 		{linux, musl, "zig", false},
 		{linux, gnu, "", false},
 		{linux, gnu, "ndk", false},
@@ -45,6 +56,12 @@ func TestPrebuiltLinks(t *testing.T) {
 		if got := tc.links(c.family); got != c.want {
 			t.Errorf("%s with %s, %q's libraries: %v, want %v", c.target, c.cc.Path, c.family, got, c.want)
 		}
+	}
+	// A Linux program linked statically with musl links Zig's musl
+	// libraries, under their own name beside the glibc ones.
+	tc := &Toolchain{Target: linux, CC: zig, Musl: true}
+	if !tc.links("zig") || MuslVariant(linux) != "linux-amd64-musl" {
+		t.Errorf("musl: links %v, variant %q", tc.links("zig"), MuslVariant(linux))
 	}
 }
 

@@ -94,17 +94,24 @@ func (tc *Toolchain) coreFlags(core string, debug bool) []string {
 }
 
 // variant is the toolchain's prebuilt libraries' target: its target's
-// name, or "" when it has none (a Linux program's musl, a compiler that
-// isn't the one they're built with).
+// name (MuslVariant's for a Linux program's musl), or "" when it has none
+// (a compiler that isn't the one they're built with).
 func (tc *Toolchain) variant() string {
+	name := tc.Target.String()
 	if tc.Musl {
+		name = MuslVariant(tc.Target)
+	}
+	if !tc.links(prebuilt.Compiler(name)) {
 		return ""
 	}
-	if !tc.links(prebuilt.Compiler(tc.Target.String())) {
-		return ""
-	}
-	return tc.Target.String()
+	return name
 }
+
+// MuslVariant is the name of the libraries prebuilt for a Linux program
+// linked statically with musl (Musl's toolchain), linux-amd64-musl: the
+// core's and the std packages' own C, in t's package beside its glibc
+// ones.
+func MuslVariant(t Target) string { return t.String() + "-musl" }
 
 // links reports whether the toolchain links libraries the family built
 // ("": none): its own family's, and on Linux Zig's with any compiler

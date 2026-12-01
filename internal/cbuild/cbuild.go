@@ -93,8 +93,10 @@ var (
 )
 
 // TargetsGlibc reports whether the compiler builds for Linux with glibc
-// (its target x86_64-linux-gnu, aarch64-unknown-linux-gnu; not musl's),
-// asking it once.
+// (not musl's), asking it once: whether its C library's headers define
+// __GLIBC__. Its target's name doesn't say: Debian's and Arch's GCC are
+// x86_64-linux-gnu and x86_64-pc-linux-gnu, Fedora's x86_64-redhat-linux,
+// openSUSE's x86_64-suse-linux.
 func (c Compiler) TargetsGlibc() bool {
 	key := "glibc " + c.Path + " " + strings.Join(c.Args, " ")
 	gccMu.Lock()
@@ -102,9 +104,10 @@ func (c Compiler) TargetsGlibc() bool {
 	if v, ok := gccSeen[key]; ok {
 		return v
 	}
-	out, err := exec.Command(c.Path, append(append([]string{}, c.Args...), "-dumpmachine")...).Output()
-	m := strings.TrimSpace(string(out))
-	v := err == nil && strings.Contains(m, "-linux-gnu")
+	cmd := exec.Command(c.Path, append(append([]string{}, c.Args...), "-dM", "-E", "-x", "c", "-")...)
+	cmd.Stdin = strings.NewReader("#include <stdlib.h>\n")
+	out, err := cmd.Output()
+	v := err == nil && bytes.Contains(out, []byte("#define __GLIBC__ "))
 	gccSeen[key] = v
 	return v
 }

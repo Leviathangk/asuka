@@ -202,6 +202,9 @@ func (t *prebuiltTarget) buildC(out string, c *prebuiltContents) error {
 				libs[u.Name] = append(libs[u.Name], p)
 			}
 		}
+		if err := t.buildMusl(out, c, debug); err != nil {
+			return err
+		}
 		for _, unit := range order {
 			rel := filepath.ToSlash(filepath.Join("lib", config, t.c[0].String(), "lib"+unit+".a"))
 			dst := filepath.Join(out, filepath.FromSlash(rel))
@@ -219,6 +222,51 @@ func (t *prebuiltTarget) buildC(out string, c *prebuiltContents) error {
 				c.Files[prebuilt.ArchiveKey(tg.String(), config, unit)] = prebuilt.File{Path: rel, SHA256: sum}
 			}
 		}
+	}
+	return nil
+}
+
+// buildMusl builds, for a Linux target, what a program linked statically
+// with musl links (appbuild.MuslUnits), into
+// out/lib/<config>/<target>-musl/lib<unit>.a, under cbuild.MuslVariant's
+// keys: asuka build of a program on Linux with Zig links them, as it
+// does the glibc ones.
+func (t *prebuiltTarget) buildMusl(out string, c *prebuiltContents, debug bool) error {
+	if len(t.c) != 1 || t.c[0].OS != "linux" {
+		return nil
+	}
+	tg := t.c[0]
+	tc, err := cbuild.Musl(tg.Arch)
+	if err != nil {
+		return err
+	}
+	units, err := appbuild.MuslUnits(tg)
+	if err != nil {
+		return err
+	}
+	config, variant := cbuild.Config(debug), cbuild.MuslVariant(tg)
+	for _, u := range units {
+		fmt.Fprintf(progress.Stdout, "asuka: %s for %s (%s)\n", u.Name, variant, config)
+		p, err := tc.BuildUnit(u, debug)
+		if err != nil {
+			return err
+		}
+		if p == "" {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Join("lib", config, variant, "lib"+u.Name+".a"))
+		dst := filepath.Join(out, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := copyPlain(p, dst); err != nil {
+			return err
+		}
+		sum, err := fileSHA256(dst)
+		if err != nil {
+			return err
+		}
+		c.Files[prebuilt.ArchiveKey(variant, config, u.Name)] = prebuilt.File{Path: rel, SHA256: sum}
 	}
 	return nil
 }
