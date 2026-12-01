@@ -995,7 +995,7 @@ asuka build --target linux-amd64     # dist/linux-amd64/greet
 asuka build --target windows-arm64   # dist/windows-arm64/greet.exe
 ```
 
-`--target` は `darwin`、`linux`、`windows` のいずれかと、`amd64` か `arm64` の組み合わせです。このコンピューター以外のシステム向けには、デスクトップアプリと同じく Zig でビルドします。実行ファイルはシステムが許す範囲で単体で動きます。Linux では静的にリンクされます（musl、Zig を使う場合）。ただし、使っているものがシステムのライブラリを読み込む場合（platform/http の libsoup）は除きます。Windows ではシステムの DLL だけに、macOS ではシステムのライブラリだけに依存します。
+`--target` は `darwin`、`linux`、`windows` のいずれかと、`amd64` か `arm64` の組み合わせです。このコンピューター以外のシステム向けには、デスクトップアプリと同じく Zig でビルドします。実行ファイルはシステムが許す範囲で単体で動きます。Linux では、Zig がインストールされていれば musl で静的にリンクされます。ただし、使っているものがシステムのライブラリを読み込む場合（platform/http の libsoup）は除きます。Windows ではシステムの DLL だけに、macOS ではシステムのライブラリだけに依存します。Zig がない場合、Linux のプログラムはお使いのシステムの glibc にリンクされ、glibc がそれと同じか新しいシステムでのみ動きます。`asuka build` は実行ファイルのパスのあとにそう表示します。（glibc を静的にリンクしても単体では動きません。ホスト名やユーザーを調べるとき、実行中にシステムの glibc のライブラリを読み込むためです。）
 
 プラットフォームのコードを持つパッケージも、どのデスクトップでもプログラムから使えます。`platform/http` はアプリと同じく、macOS では URLSession、Windows では WinHTTP、Linux では libsoup でリクエストを送ります。ただし、ウィンドウはありません。SQLite（`platform/sqlite`）は、アプリと同じく実行ファイルに組み込まれます。
 

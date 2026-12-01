@@ -1476,10 +1476,14 @@ asuka build --target windows-arm64   # dist/windows-arm64/greet.exe
 `--target` is `darwin`, `linux` or `windows`, and `amd64` or `arm64`;
 another system than this computer's is built with Zig, as the desktop
 apps are. The executable stands alone, as far as the system allows: on
-Linux it's linked statically (musl, with Zig) unless what it uses loads the
-system's libraries (platform/http's libsoup); on
+Linux it's linked statically with musl when Zig is installed, unless what
+it uses loads the system's libraries (platform/http's libsoup); on
 Windows it needs only the system's DLLs; on macOS, the system's
-libraries.
+libraries. Without Zig, a Linux program is linked with your system's
+glibc and runs where glibc is at least as new as yours; `asuka build`
+says so after the executable's path. (A static glibc wouldn't stand
+alone: its name and user lookups load the system's glibc libraries
+while the program runs.)
 
 A package with platform code works in a program on every desktop:
 `platform/http` sends its requests with URLSession on macOS, WinHTTP on

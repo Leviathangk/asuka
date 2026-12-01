@@ -67,26 +67,27 @@ func programExeName(name string, t cbuild.Target) string {
 }
 
 // buildProgram builds the program in p for t into dir: its executable,
-// whose path it returns.
-func buildProgram(p *appbuild.Project, t cbuild.Target, dir, version string, verbose bool) (string, error) {
+// whose path it returns, and how it's linked when that's worth saying
+// (appbuild.ProgramLinked: a Linux one that isn't static).
+func buildProgram(p *appbuild.Project, t cbuild.Target, dir, version string, verbose bool) (exe, linked string, err error) {
 	return programExe(p, t, dir, version, verbose)
 }
 
 // programExe builds the program in p for t into dir.
-func programExe(p *appbuild.Project, t cbuild.Target, dir, version string, verbose bool) (string, error) {
+func programExe(p *appbuild.Project, t cbuild.Target, dir, version string, verbose bool) (string, string, error) {
 	app, err := programApp(p, osPlatform(t.OS))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if version != "" {
 		app.cfg.Version = strings.TrimPrefix(version, "v")
 	}
 	m, err := compileProject(p, osPlatform(t.OS))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if m.Main < 0 {
-		return "", fmt.Errorf("%s isn't a program: it has no fn main (asuka build --target builds an app)", cwdOr(p.Dir))
+		return "", "", fmt.Errorf("%s isn't a program: it has no fn main (asuka build --target builds an app)", cwdOr(p.Dir))
 	}
 	if p.Root != "" && hasAppBlock(p.Root) {
 		// An app's program: its data is the app's (a CLI over the app's
@@ -102,25 +103,25 @@ func programExe(p *appbuild.Project, t cbuild.Target, dir, version string, verbo
 	if t.OS == "darwin" {
 		natives, err := nativeFor(app, "macos")
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if len(natives) > 0 {
 			if runtime.GOOS != "darwin" {
-				return "", errors.New("a program whose packages have Swift (platform/http's URLSession) is built for macOS on a Mac")
+				return "", "", errors.New("a program whose packages have Swift (platform/http's URLSession) is built for macOS on a Mac")
 			}
 			if err := macProgram(app, m, natives, t.Arch, exe, verbose); err != nil {
-				return "", err
+				return "", "", err
 			}
-			return exe, nil
+			return exe, "", nil
 		}
 	}
-	err = appbuild.ProgramExe(t, m, appbuild.ProgramBuild{
+	linked, err := appbuild.ProgramExe(t, m, appbuild.ProgramBuild{
 		Name: app.name, Version: app.cfg.Version, Natives: desktopNativeDirs(app), Root: projectRoot(p),
 	}, exe)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return exe, nil
+	return exe, linked, nil
 }
 
 // cmdBuildProgram is asuka build for a program: dist/<name> for this
@@ -155,11 +156,14 @@ func cmdBuildProgram(p *appbuild.Project, o *buildOptions) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	exe, err := buildProgram(p, t, dir, o.version, o.verbose)
+	exe, linked, err := buildProgram(p, t, dir, o.version, o.verbose)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(progress.Stdout, "asuka: %s\n", relToCwd(exe))
+	if linked != "" {
+		linked = " (" + linked + ")"
+	}
+	fmt.Fprintf(progress.Stdout, "asuka: %s%s\n", relToCwd(exe), linked)
 	return nil
 }
 
@@ -279,7 +283,7 @@ func bundlePrograms(app *asukaApp, t cbuild.Target, dir string, verbose bool) ([
 		if b.Built() {
 			exe, err = builtProgram(b, app.proj.Dir, t, work, verbose)
 		} else {
-			exe, err = programExe(p, t, work, app.cfg.Version, verbose)
+			exe, _, err = programExe(p, t, work, app.cfg.Version, verbose)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("[bin.%s]: %w", b.Name, err)

@@ -56,3 +56,21 @@ func TestBuildEnv(t *testing.T) {
 		t.Errorf("env %q: ASUKA_OS=mine isn't after linux", got)
 	}
 }
+
+// What asuka build says of a Linux program that isn't static: why, and
+// what to do about it when something can be.
+func TestProgramLinked(t *testing.T) {
+	for _, c := range []struct {
+		zig    bool
+		system []string
+		want   string
+	}{
+		{false, nil, "linked with this system's glibc; install Zig for a static executable that runs on any Linux"},
+		{false, []string{"platform/http"}, "linked with this system's glibc, for the system's libraries (platform/http)"},
+		{true, []string{"platform/http", "its C"}, "linked with glibc " + cbuild.LinuxGlibc + " or later, for the system's libraries (platform/http, its C)"},
+	} {
+		if got := ProgramLinked(c.zig, c.system); got != c.want {
+			t.Errorf("ProgramLinked(%v, %v) = %q, want %q", c.zig, c.system, got, c.want)
+		}
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/asuka/internal/pkgs"
 	"github.com/egoist/asuka/lang/bytecode"
 	"github.com/egoist/asuka/platform/desktop"
+	"github.com/egoist/asuka/std"
 )
 
 // Programs (docs/programs.md): a package whose fn main is its entry, a
@@ -392,11 +393,12 @@ type ProgramBuild struct {
 // allows (Linux's musl, with Zig, when nothing it does needs the
 // system's libraries loaded), and with the headless host
 // (platform/desktop/program) when its packages have C for Windows or
-// Linux.
-func ProgramExe(t cbuild.Target, m *bytecode.Module, o ProgramBuild, out string) error {
+// Linux. linked says how a Linux executable that isn't static is linked,
+// and why (ProgramLinked); "" for one that is, and for the others'.
+func ProgramExe(t cbuild.Target, m *bytecode.Module, o ProgramBuild, out string) (linked string, err error) {
 	core, err := cbuild.CoreDir()
 	if err != nil {
-		return err
+		return "", err
 	}
 	s := StripTests(m)
 	if o.Root != "" {
@@ -409,21 +411,21 @@ func ProgramExe(t cbuild.Target, m *bytecode.Module, o ProgramBuild, out string)
 	}
 	app, err := AppC(s)
 	if err != nil {
-		return err
+		return "", err
 	}
 	ffi, err := Foreign(m.C, t)
 	if err != nil {
-		return err
+		return "", err
 	}
 	po := cbuild.ProgramOptions{App: app, Foreign: ffi, Debug: o.Debug, Builtins: s.Builtins}
 	if len(o.Natives) > 0 && t.OS != "darwin" {
 		natives, err := DesktopNatives(t, o.Natives)
 		if err != nil {
-			return err
+			return "", err
 		}
 		d, err := desktop.Dir()
 		if err != nil {
-			return err
+			return "", err
 		}
 		po.Host = append(append([]string{}, natives.Sources...), desktop.Headless(d))
 		po.Deps = natives.Deps
@@ -434,17 +436,58 @@ func ProgramExe(t cbuild.Target, m *bytecode.Module, o ProgramBuild, out string)
 	var tc *cbuild.Toolchain
 	// Linked statically (musl) unless it needs the system's libraries:
 	// the std packages' C (platform/sqlite's SQLite) is its own.
-	if t.OS == "linux" && len(po.Host) == 0 && (ffi == nil || ffi.Glue == "" && len(ffi.Units) == 0 && len(ffi.Link) == 0) {
+	var system []string // what loads the system's libraries
+	for _, d := range o.Natives {
+		system = append(system, packageName(d))
+	}
+	if ffi != nil && (ffi.Glue != "" || len(ffi.Units) > 0 || len(ffi.Link) > 0) {
+		system = append(system, "its C")
+	}
+	if t.OS == "linux" && len(system) == 0 {
 		if z, err := cbuild.Musl(t.Arch); err == nil {
 			tc, po.Static = z, true
 		}
 	}
 	if tc == nil {
 		if tc, err = cbuild.ForTarget(t); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return tc.ProgramExe(core, po, out)
+	if t.OS == "linux" && !po.Static {
+		linked = ProgramLinked(tc.CC.IsZig(), system)
+	}
+	return linked, tc.ProgramExe(core, po, out)
+}
+
+// ProgramLinked is what asuka build says of a Linux program's executable
+// that isn't static: linked with glibc, the system's (zig: the one Zig
+// builds against, cbuild.LinuxGlibc, or later), as what loads the
+// system's libraries needs (system: its packages, "its C"), else because
+// there's no Zig, which a static build needs. A static glibc isn't
+// built: name and user lookups (getaddrinfo, getpwuid_r) load the
+// system's NSS modules of the same glibc anyway, so it wouldn't stand
+// alone; musl does them itself.
+func ProgramLinked(zig bool, system []string) string {
+	libc := "this system's glibc"
+	if zig {
+		libc = "glibc " + cbuild.LinuxGlibc + " or later"
+	}
+	if len(system) > 0 {
+		return "linked with " + libc + ", for the system's libraries (" + strings.Join(system, ", ") + ")"
+	}
+	return "linked with " + libc + "; install Zig for a static executable that runs on any Linux"
+}
+
+// packageName is a package's import path from its directory: a std or
+// sdk package's (platform/http), else its directory's name.
+func packageName(dir string) string {
+	switch kind, _, _ := std.Origin(dir); kind {
+	case "std":
+		return std.Prefix + filepath.Base(dir)
+	case "sdk":
+		return std.PlatformPrefix + filepath.Base(dir)
+	}
+	return filepath.Base(dir)
 }
 
 // cQuote is s as a C string literal, for a -D flag.

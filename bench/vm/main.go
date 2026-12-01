@@ -87,7 +87,8 @@ func main() {
 	if *compiled {
 		exe := filepath.Join(work, "bench")
 		t1 := time.Now()
-		check(appbuild.ProgramExe(cbuild.Host(), m, appbuild.ProgramBuild{Name: "bench", Version: "0.1.0"}, exe))
+		_, err := appbuild.ProgramExe(cbuild.Host(), m, appbuild.ProgramBuild{Name: "bench", Version: "0.1.0"}, exe)
+		check(err)
 		fmt.Fprintf(os.Stderr, "built in %v\n", time.Since(t1).Round(time.Millisecond))
 		run = func(name string) string { return exe + " " + name }
 	} else {
