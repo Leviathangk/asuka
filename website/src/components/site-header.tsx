@@ -26,12 +26,12 @@ export function SiteHeader() {
   const inReference = useRouterState({ select: (s) => /\/docs\/(language|errors|std|platform)(\/|$)/.test(s.location.pathname) })
   const to = routes[locale]
   return (
-    <header className="frame sticky top-0 z-40 flex h-14 items-center gap-6 border-b bg-background/80 px-4 backdrop-blur-xl sm:px-6">
-      <Link to={to.home} className="flex items-center gap-2.5 text-[19px]">
+    <header className="frame sticky top-0 z-40 flex h-14 items-center gap-3 border-b bg-background/80 px-3 backdrop-blur-xl sm:gap-6 sm:px-6">
+      <Link to={to.home} className="flex shrink-0 items-center gap-2.5 text-[19px]">
         <Mark className="size-7" />
         <Wordmark />
       </Link>
-      <nav className="hidden items-center gap-6 sm:flex">
+      <nav className="hidden items-center gap-6 md:flex">
         <Link to={to.docs} className={`${navLink} data-[reference]:text-muted-foreground!`} data-reference={inReference || undefined}>
           {t.docs}
         </Link>
@@ -53,18 +53,19 @@ export function SiteHeader() {
           {t.examples}
         </a>
       </nav>
-      <div className="ml-auto flex items-center gap-1">
+      <div className="ml-auto flex items-center sm:gap-1">
         <Search />
         <LanguageMenu />
         <ThemeMenu />
-        <a href={site.repo} aria-label="GitHub" className={buttonVariants({ variant: "ghost", size: "icon" })}>
+        {/* Below md, GitHub is in the menu: the bar has room for four buttons beside the name. */}
+        <a href={site.repo} aria-label="GitHub" className={buttonVariants({ variant: "ghost", size: "icon", className: "max-md:hidden" })}>
           <GitHubIcon />
         </a>
         <DropdownMenu modal={false}>
-          <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="sm:hidden" aria-label={t.menu} />}>
+          <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="md:hidden" aria-label={t.menu} />}>
             <MenuIcon />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" positionMethod="fixed" className="w-52 sm:hidden">
+          <DropdownMenuContent align="end" positionMethod="fixed" className="w-52 md:hidden">
             <DropdownMenuItem className={mobileNavLink} render={<Link to={to.docs} />}>
               {t.docs}
             </DropdownMenuItem>
@@ -80,6 +81,10 @@ export function SiteHeader() {
             <DropdownMenuSeparator />
             <DropdownMenuItem className={mobileNavLink} render={<a href={`${site.repo}/tree/main/examples`} />}>
               {t.examples}
+            </DropdownMenuItem>
+            <DropdownMenuItem className={mobileNavLink} render={<a href={site.repo} />}>
+              <GitHubIcon />
+              GitHub
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
