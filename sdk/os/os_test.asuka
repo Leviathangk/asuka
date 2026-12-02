@@ -3,6 +3,10 @@ test "the process and the machine" {
   expect(pid() > 0)
   expect(ppid() > 0)
   expect(ppid() != pid())
+  // What the process may run on: at least one, and at most the cores
+  // the system has.
+  expect(cores() >= 1)
+  expect(cores() <= 4096)
   expect(target() != .unknown)
   expect(arch() != .unknown)
   let u = user()

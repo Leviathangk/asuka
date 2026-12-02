@@ -25,6 +25,7 @@ type Lowerer struct {
 	info                     *check.Info
 	fset                     *syntax.FileSet
 	out                      *Program
+	fbs                      []*fb // every function's builder, for what's read once its ctx is known (FMain)
 	mod                      *bc.Module
 
 	strs      map[string]int // a string → its index in the module's
@@ -156,6 +157,7 @@ func Lower(prog *check.Program, opts *Options) (*Program, []check.Diagnostic) {
 		l.cov = newCoverer(l, opts.Cover)
 	}
 	l.lower()
+	l.markMain()
 	if opts.ConstEval {
 		l.trapImpure()
 	}
@@ -245,8 +247,22 @@ func (l *Lowerer) line(n syntax.Node) int32 {
 func (l *Lowerer) newFunc(name, file string, nparams int, ret bc.Kind) *fb {
 	f := &Func{Name: name, File: file, NParams: nparams, Ret: ret}
 	l.out.Funcs = append(l.out.Funcs, f)
-	return &fb{l: l, f: f, idx: len(l.out.Funcs) - 1, vars: map[*check.Var]int{}, unboxed: map[*check.Var]bool{}, free: map[bc.Kind][]int{},
+	b := &fb{l: l, f: f, idx: len(l.out.Funcs) - 1, vars: map[*check.Var]int{}, unboxed: map[*check.Var]bool{}, free: map[bc.Kind][]int{},
 		blockFree: map[string][]int{}, memberRegs: map[*check.Member]int{}, envReg: -1, ownerReg: -1, nullReg: -1}
+	l.fbs = append(l.fbs, b)
+	return b
+}
+
+// markMain flags the functions that reach what's the main thread's
+// (bc.FMain): the run time refuses a server's handler with workers that
+// holds a closure of one.
+func (l *Lowerer) markMain() {
+	for _, b := range l.fbs {
+		if b.ctx != nil && b.ctx.MainOnly() {
+			b.f.Flags |= bc.FMain
+		}
+	}
+	l.fbs = nil
 }
 
 // ---------------------------------------------------------------------

@@ -8,6 +8,7 @@ import ./line-charts
 extern type Handle with release close
 platform(tls) fn config(ca: string) throws -> int
 pure platform fn now() -> int
+anythread platform fn tick() -> int
 fn read() throws(IoError, ParseError) -> int
 fn pure() { let pure = 1 }
 
@@ -52,6 +53,11 @@ test "adds" { expect(1 + 1 == 2) }
         (identifier)
         (named_type
           (type_identifier))))
+    (named_type
+      (type_identifier)))
+  (function_declaration
+    (identifier)
+    (parameters)
     (named_type
       (type_identifier)))
   (function_declaration

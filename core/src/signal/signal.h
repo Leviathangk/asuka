@@ -323,6 +323,15 @@ void ak_signal_set_error_handler(ak_error_fn fn, void *ctx);
 // ak_signal_bind_thread makes the calling thread the main thread. Builds
 // with AK_DEBUG (and tests) then panic on a write from another one.
 void ak_signal_bind_thread(void);
+// A graph per loop (rfcs/0020): a server's loop on a thread of its own
+// has a graph of its own, made with the main's error handler and hooks,
+// entered on its thread (which binds it there) and freed once it's left
+// and its owners are disposed.
+typedef struct ak_graph ak_graph;
+ak_graph *ak_signal_main_graph(void);
+ak_graph *ak_signal_graph_new(void);
+ak_graph *ak_signal_graph_enter(ak_graph *g);  // the thread's graph before (NULL: the main's)
+void ak_signal_graph_free(ak_graph *g);
 // ak_signal_on_main_thread reports whether the caller runs on the bound
 // main thread (true before any is bound). Any thread. Code that a worker
 // thread may also run (the app's language, read by formatting) reads

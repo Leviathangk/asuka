@@ -97,6 +97,7 @@ TEST(sections_take_their_time) {
 	for (int i = 0; i < 2000000 && !(atomic_load(&ak_dbg_on) & AK_DBG_ON_PROF); i++) {
 		volatile int x = 0;
 		for (int k = 0; k < 1000; k++) x += k;
+		(void)x;
 	}
 	ak_prof_section(AK_PROF_IDLE);
 	ak_prof_stop();

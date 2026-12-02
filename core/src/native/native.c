@@ -9,6 +9,11 @@ static const asuka_host_callbacks *host;
 
 void ak_native_set_host(const asuka_host_callbacks *cb) { host = cb; }
 
+// off_main reports a call from a server's loop on a thread of its own
+// (rfcs/0020): the host's code is the main thread's, so the call is run
+// there for it (below: "Calls from a server's loop").
+static bool off_main(void) { return !ak_loop_is_main(ak_loop_current()); }
+
 // ---- Descriptors ----
 
 static const char *desc_skip(const char *d);
@@ -163,6 +168,13 @@ static bool encode(ak_buf *b, ak_val v, const char *d, const ak_json_types *t, c
 		ak_buf_u64(b, v.p && ((ak_obj *)v.p)->tag == AK_TAG_VIEW ? ak_ui_view_id(v.p) : 0);
 		return true;
 	case 'F':
+		if (v.p && owner && off_main()) {
+			// The host calls a callback on the main thread, where a loop's
+			// closure isn't (the checker says so first).
+			ak_throw_msg("unsupported: a platform interface's callback, given from a server's loop: the main thread calls it");
+			ak_buf_u64(b, 0);
+			return false;
+		}
 		ak_buf_u64(b, v.p && owner ? callback_add(v.p, d, t, owner) : 0);
 		return true;
 	case '?':
@@ -295,8 +307,16 @@ static ak_val decode(ak_reader *r, const char *d, const ak_json_types *t) {
 
 // ---- Objects ----
 
+static void release_on_main(void *ctx);
+
 static void obj_drop(ak_opaque *o) {
 	ak_native_obj *n = (ak_native_obj *)o;
+	if (off_main()) {
+		// One a loop's call made: the host lets it go on the main thread.
+		// It has no callbacks: a loop gives none.
+		if (host && host->native_release && n->handle) ak_loop_post(ak_loop_main(), release_on_main, (void *)(uintptr_t)n->handle);
+		return;
+	}
 	if (host && host->native_release && n->handle) host->native_release(n->handle);
 	callbacks_drop(n);
 }
@@ -352,10 +372,113 @@ static bool status(ak_reader *r, ak_arr *errors) {
 // and is read as none (a bad answer) rather than past out.
 static size_t answer_len(size_t n, size_t cap, const uint8_t *big) { return big || n <= cap ? n : 0; }
 
+// ---- Calls from a server's loop ----
+//
+// A server's loop on a thread of its own (rfcs/0020) calls a platform
+// object as the main thread does, and the main thread runs the host's
+// code for it: a call that answers at once (new, call) is posted there
+// and waited for, the loop's thread blocked meanwhile (as its own I/O
+// never is: a platform call that blocks is the platform's); a started
+// one is posted there and answers on the loop (ak_native_done delivers
+// to the call's loop); a cancel and a release are posted there.
+
+enum { R_NEW, R_CALL, R_START, R_CANCEL, R_RELEASE };
+
+typedef struct {
+	int op;
+	uint64_t handle;  // R_CALL, R_START; R_NEW: the interface's number
+	uint32_t method;
+	uint64_t id;      // R_START, R_CANCEL
+	ak_buf in;        // the arguments, or R_NEW's class
+	// A waited-for call's answer, a copy (the host's buffers are the main
+	// thread's), and its end.
+	uint8_t *answer;
+	size_t len;
+	ak_mutex mu;
+	ak_cond cond;
+	bool done;
+} remote;
+
+static void release_on_main(void *ctx) {
+	uint64_t h = (uint64_t)(uintptr_t)ctx;
+	if (host && host->native_release) host->native_release(h);
+}
+
+static void answered(remote *r, const uint8_t *p, size_t n) {
+	r->answer = ak_alloc(n ? n : 1);
+	if (n) memcpy(r->answer, p, n);
+	r->len = n;
+}
+
+
+static void run_remote(void *ctx) {
+	remote *r = ctx;
+	uint8_t out[512], *big = NULL;
+	size_t n;
+	switch (r->op) {
+	case R_NEW:
+		n = host->native_new(r->in.data, r->in.len, (uint32_t)r->handle, out, sizeof out, &big);
+		answered(r, big ? big : out, answer_len(n, sizeof out, big));
+		if (big && host->native_free) host->native_free(big);
+		break;
+	case R_CALL:
+		n = host->native_call(r->handle, r->method, r->in.data, r->in.len, out, sizeof out, &big);
+		answered(r, big ? big : out, answer_len(n, sizeof out, big));
+		if (big && host->native_free) host->native_free(big);
+		break;
+	case R_START:
+		host->native_start(r->handle, r->method, r->in.data, r->in.len, r->id);
+		ak_buf_free(&r->in);
+		ak_free(r);
+		return;
+	case R_CANCEL:
+		if (host->native_cancel) host->native_cancel(r->id);
+		ak_free(r);
+		return;
+	}
+	ak_mutex_lock(&r->mu);
+	r->done = true;
+	ak_cond_signal(&r->cond);
+	ak_mutex_unlock(&r->mu);
+}
+
+// wait_on_main runs r on the main thread and waits for its answer.
+static void wait_on_main(remote *r) {
+	ak_mutex_init(&r->mu);
+	ak_cond_init(&r->cond);
+	ak_loop_post(ak_loop_main(), run_remote, r);
+	ak_mutex_lock(&r->mu);
+	while (!r->done) ak_cond_wait(&r->cond, &r->mu);
+	ak_mutex_unlock(&r->mu);
+	ak_mutex_destroy(&r->mu);
+	ak_cond_destroy(&r->cond);
+}
+
+static void post_on_main(remote r) {
+	remote *p = ak_alloc(sizeof *p);
+	*p = r;
+	ak_loop_post(ak_loop_main(), run_remote, p);
+}
+
 ak_val ak_native_new(const char *cls, size_t cls_len, uint32_t iface, ak_arr *errors) {
 	if (!host || !host->native_new) {
 		ak_throw_msg("unsupported: no native code here (%.*s)", (int)cls_len, cls);
 		return (ak_val){0};
+	}
+	if (off_main()) {
+		remote rm = {.op = R_NEW, .handle = iface};
+		ak_buf_put(&rm.in, cls, cls_len);
+		wait_on_main(&rm);
+		ak_buf_free(&rm.in);
+		ak_reader r = {rm.answer, rm.len, 0, false};
+		ak_val v = {0};
+		if (status(&r, errors)) {
+			uint64_t h = ak_read_u64(&r);
+			if (r.err) bad("handle");
+			else v.p = ak_native_wrap(h);
+		}
+		ak_free(rm.answer);
+		return v;
 	}
 	uint8_t out[256], *big = NULL;
 	size_t n = host->native_new((const uint8_t *)cls, cls_len, iface, out, sizeof out, &big);
@@ -370,12 +493,16 @@ ak_val ak_native_new(const char *cls, size_t cls_len, uint32_t iface, ak_arr *er
 	return v;
 }
 
-static void encode_args(ak_buf *b, const ak_native_obj *o, ak_val args, const char *d, const ak_json_types *t) {
+// encode_args writes a call's arguments; false with an error thrown for
+// one a loop can't give (a callback).
+static bool encode_args(ak_buf *b, const ak_native_obj *o, ak_val args, const char *d, const ak_json_types *t) {
 	ak_struct *s = args.p;
 	for (uint16_t i = 0; s && i < s->shape->nfields && *d; i++) {
 		encode(b, s->f[i], d, t, o);
+		if (ak_error_pending()) return false;
 		d = desc_skip(d);
 	}
+	return true;
 }
 
 ak_val ak_native_call(ak_native_obj *o, uint32_t method, ak_val args, const char *args_desc, const char *ret_desc, ak_arr *errors, const ak_json_types *t) {
@@ -384,7 +511,20 @@ ak_val ak_native_call(ak_native_obj *o, uint32_t method, ak_val args, const char
 		return (ak_val){0};
 	}
 	ak_buf in = {0};
-	encode_args(&in, o, args, args_desc, t);
+	if (!encode_args(&in, o, args, args_desc, t)) {
+		ak_buf_free(&in);
+		return (ak_val){0};
+	}
+	if (off_main()) {
+		remote rm = {.op = R_CALL, .handle = o->handle, .method = method, .in = in};
+		wait_on_main(&rm);
+		ak_buf_free(&in);
+		ak_reader r = {rm.answer, rm.len, 0, false};
+		ak_val v = {0};
+		if (status(&r, errors)) v = ak_native_decode(&r, ret_desc, t);
+		ak_free(rm.answer);
+		return v;
+	}
 	uint8_t out[512], *big = NULL;
 	size_t n = host->native_call(o->handle, method, in.data, in.len, out, sizeof out, &big);
 	ak_buf_free(&in);
@@ -408,6 +548,7 @@ typedef struct {
 	const char *ret_desc;
 	ak_arr *errors;
 	const ak_json_types *types;  // held
+	ak_loop *loop;  // the caller's, which the answer is delivered to
 } started;
 
 static AK_VEC(started) calls;
@@ -416,7 +557,8 @@ static ak_mutex calls_mu = AK_MUTEX_INIT;
 
 static void start_cancel(ak_future *f) {
 	uint64_t id = (uint64_t)(uintptr_t)f->ctx;
-	if (host && host->native_cancel) host->native_cancel(id);
+	if (host && host->native_cancel && off_main()) post_on_main((remote){.op = R_CANCEL, .id = id});
+	else if (host && host->native_cancel) host->native_cancel(id);
 	// The call still answers (cancelled, or what it had done).
 }
 
@@ -428,16 +570,24 @@ ak_future *ak_native_start(ak_native_obj *o, uint32_t method, ak_val args, const
 		return f;
 	}
 	ak_buf in = {0};
-	encode_args(&in, o, args, args_desc, t);
+	if (!encode_args(&in, o, args, args_desc, t)) {
+		ak_buf_free(&in);
+		ak_future_reject(f, ak_error_take());
+		return f;
+	}
 	types_hold(t, true);
 	ak_mutex_lock(&calls_mu);
 	uint64_t id = ++next_call;
-	ak_vec_push(&calls, ((started){id, ak_retain(o), ak_retain(f), ret_desc, errors ? ak_retain(errors) : NULL, t}));
+	ak_vec_push(&calls, ((started){id, ak_retain(o), ak_retain(f), ret_desc, errors ? ak_retain(errors) : NULL, t, ak_loop_current()}));
 	ak_mutex_unlock(&calls_mu);
 	f->ctx = (void *)(uintptr_t)id;
 	f->cancel = start_cancel;
 	f->held = 1;  // calls' reference, until it answers
 	ak_sched_hold();  // until it answers
+	if (off_main()) {
+		post_on_main((remote){.op = R_START, .handle = o->handle, .method = method, .id = id, .in = in});
+		return f;
+	}
 	host->native_start(o->handle, method, in.data, in.len, id);
 	ak_buf_free(&in);
 	return f;
@@ -469,7 +619,7 @@ static void deliver(void *ctx) {
 }
 
 // ak_native_done may come from any thread: the answer is copied and
-// delivered on the main thread.
+// delivered on the caller's loop (the main thread's, or a server's).
 void ak_native_done(uint64_t call, const uint8_t *p, size_t len) {
 	ak_mutex_lock(&calls_mu);
 	answer *a = NULL;
@@ -485,7 +635,7 @@ void ak_native_done(uint64_t call, const uint8_t *p, size_t len) {
 	a->p = ak_alloc(len ? len : 1);
 	if (len) memcpy(a->p, p, len);
 	a->len = len;
-	ak_post(deliver, a);
+	ak_loop_post(a->s.loop, deliver, a);
 }
 
 // after_invoke runs nothing: posted after a callback, it has the host run

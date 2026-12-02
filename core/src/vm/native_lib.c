@@ -30,11 +30,11 @@ static void hold(void *ctx, bool keep) {
 // The types a module's native calls use, on the module: started calls
 // and callbacks that outlive the call that gave them keep a pointer to
 // them, holding the module.
+void ak_native_types_init(ak_module *m) { m->native_types = (ak_json_types){shape, NULL, m, hold}; }
+
 static const ak_json_types *types_of(ak_module *m) {
 	static const ak_json_types none = {shape, NULL, NULL, NULL};
-	if (!m) return &none;
-	if (!m->native_types.shape) m->native_types = (ak_json_types){shape, NULL, m, hold};
-	return &m->native_types;
+	return m ? &m->native_types : &none;
 }
 
 const ak_json_types *ak_native_running_types(void) { return types_of(running()); }

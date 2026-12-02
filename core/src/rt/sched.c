@@ -1,167 +1,16 @@
 #include "rt/sched.h"
 #include "base/thread.h"
 
-// ---- The ready queue: a ring of callbacks ----
+// ---- Loops ----
+//
+// A loop is a thread's queues (rfcs/0020): its ready ring, what other
+// threads post to it, its timers and the work it waits for. The main
+// thread's is the first, made with the program, and the one every thread
+// that runs no loop of its own (spawn's workers, a server's I/O thread)
+// posts to; a server's loops each have one, on a thread of its own,
+// which runs it (ak_loop_enter).
 
 typedef struct { ak_cb cb; void *ctx; } item;
-
-static struct {
-	item *items;
-	uint32_t head, len, cap;
-} ready;
-
-void ak_ready(ak_cb cb, void *ctx) {
-	if (ready.len == ready.cap) {
-		uint32_t c = ready.cap ? ready.cap * 2 : 64;
-		item *n = ak_alloc(sizeof(item) * c);
-		for (uint32_t i = 0; i < ready.len; i++) n[i] = ready.items[(ready.head + i) % ready.cap];
-		ak_free(ready.items);
-		ready.items = n;
-		ready.head = 0;
-		ready.cap = c;
-	}
-	ready.items[(ready.head + ready.len) % ready.cap] = (item){cb, ctx};
-	ready.len++;
-}
-
-bool ak_sched_has_ready(void) { return ready.len > 0; }
-
-static void arm_trim(void);
-
-bool ak_sched_run(void) {
-	bool ran = false;
-	while (ready.len) {
-		item it = ready.items[ready.head];
-		ready.head = (ready.head + 1) % ready.cap;
-		ready.len--;
-		it.cb(it.ctx);
-		ran = true;
-	}
-	if (ran) arm_trim();
-	return ran;
-}
-
-// ---- Posted callbacks, from any thread ----
-
-static ak_mutex post_mu = AK_MUTEX_INIT;
-static AK_VEC(item) posted, running;
-static void (*wake_host)(void);
-static ak_cond post_cond;
-static bool post_cond_ready;
-static int holds;  // under post_mu
-
-void ak_sched_hold(void) {
-	ak_mutex_lock(&post_mu);
-	holds++;
-	ak_mutex_unlock(&post_mu);
-}
-
-void ak_sched_unhold(void) {
-	ak_mutex_lock(&post_mu);
-	holds--;
-	if (post_cond_ready) ak_cond_broadcast(&post_cond);
-	ak_mutex_unlock(&post_mu);
-}
-
-bool ak_sched_held(void) {
-	ak_mutex_lock(&post_mu);
-	bool h = holds > 0;
-	ak_mutex_unlock(&post_mu);
-	return h;
-}
-
-void ak_sched_wait_posted(void) {
-	ak_mutex_lock(&post_mu);
-	if (!post_cond_ready) {
-		ak_cond_init(&post_cond);
-		post_cond_ready = true;
-	}
-	while (posted.len == 0 && holds > 0) ak_cond_wait(&post_cond, &post_mu);
-	ak_mutex_unlock(&post_mu);
-}
-
-void ak_sched_set_wake(void (*wake)(void)) { wake_host = wake; }
-
-void ak_sched_wake(void) {
-	ak_mutex_lock(&post_mu);
-	void (*w)(void) = wake_host;
-	ak_mutex_unlock(&post_mu);
-	if (w) w();
-}
-
-void ak_post(ak_cb cb, void *ctx) {
-	ak_mutex_lock(&post_mu);
-	bool first = posted.len == 0;
-	ak_vec_push(&posted, ((item){cb, ctx}));
-	if (post_cond_ready) ak_cond_broadcast(&post_cond);
-	void (*w)(void) = wake_host;
-	ak_mutex_unlock(&post_mu);
-	if (first && w) w();
-}
-
-// run_nested runs what's posted when a posted callback had the host run
-// them again (a modal dialog's loop, which handles the host's wake): the
-// outer run is going through running, so these are taken whole into a
-// vector of their own.
-static void run_nested(void) {
-	for (;;) {
-		ak_mutex_lock(&post_mu);
-		AK_VEC(item) t = {posted.data, posted.len, posted.cap};
-		posted.data = NULL;
-		posted.len = posted.cap = 0;
-		ak_mutex_unlock(&post_mu);
-		for (uint32_t i = 0; i < t.len; i++) t.data[i].cb(t.data[i].ctx);
-		bool done = t.len == 0;
-		ak_mutex_lock(&post_mu);
-		if (!posted.data) {  // its buffer back, for the next posts
-			posted.data = t.data;
-			posted.cap = t.cap;
-			t.data = NULL;
-		}
-		ak_mutex_unlock(&post_mu);
-		ak_vec_free(&t);
-		if (done) return;
-	}
-}
-
-static int running_posted;  // main thread
-
-void ak_sched_run_posted(void) {
-	if (running_posted) {
-		run_nested();
-		ak_sched_run();
-		return;
-	}
-	running_posted++;
-	for (;;) {
-		ak_mutex_lock(&post_mu);
-		// Swap the queues so callbacks can post again without deadlock.
-		AK_VEC(item) t = {posted.data, posted.len, posted.cap};
-		posted.data = running.data;
-		posted.len = 0;
-		posted.cap = running.cap;
-		running.data = t.data;
-		running.len = t.len;
-		running.cap = t.cap;
-		ak_mutex_unlock(&post_mu);
-		if (running.len == 0) break;
-		for (uint32_t i = 0; i < running.len; i++) running.data[i].cb(running.data[i].ctx);
-		running.len = 0;
-		// What those callbacks made ready runs before the next batch: a
-		// thread that posts as fast as the main thread runs (a busy
-		// server's) would otherwise keep the ready queue waiting, and
-		// every task that ended with it (its coroutine, what it held)
-		// until the posts paused. running is empty, so the ready
-		// callbacks run as they would after the loop.
-		running_posted--;
-		ak_sched_run();
-		running_posted++;
-	}
-	running_posted--;
-	ak_sched_run();
-}
-
-// ---- Timers ----
 
 typedef struct timer {
 	uint64_t id;
@@ -170,11 +19,277 @@ typedef struct timer {
 	void *ctx;
 } timer;
 
-static ak_mutex timer_mu = AK_MUTEX_INIT;
-static ak_cond timer_cond;
-static AK_VEC(timer) timers;  // a min-heap on at (then id)
-static uint64_t next_timer_id;
-static bool timer_thread_started;
+struct ak_loop {
+	// The ready ring: the loop's thread's only.
+	struct {
+		item *items;
+		uint32_t head, len, cap;
+	} ready;
+	// Posted callbacks, from any thread, under post_mu.
+	ak_mutex post_mu;
+	AK_VEC(item) posted, running;
+	void (*wake)(void *ctx);  // asks the loop's thread to run what's posted
+	void *wake_ctx;
+	void (*wake_host)(void);  // the main loop's: the host's post callback
+	ak_cond post_cond;
+	bool post_cond_ready;
+	int holds;  // under post_mu
+	int running_posted;  // the loop's thread's
+	// Timers, under timer_mu: a min-heap on at (then id).
+	ak_mutex timer_mu;
+	ak_cond timer_cond;
+	AK_VEC(timer) timers;
+	uint64_t next_timer_id;
+	bool timer_thread_started;
+	bool expired_posted;
+	bool trim_armed;
+	bool main;  // the main thread's: its timers are the timer thread's or the host's
+	void *slots[AK_LOOP_NSLOTS];
+	void (*slot_drop[AK_LOOP_NSLOTS])(void *p);
+};
+
+static ak_loop main_loop = {.post_mu = AK_MUTEX_INIT, .timer_mu = AK_MUTEX_INIT, .main = true};
+static AK_TLS ak_loop *cur = &main_loop;
+
+ak_loop *ak_loop_current(void) { return cur; }
+ak_loop *ak_loop_main(void) { return &main_loop; }
+bool ak_loop_is_main(const ak_loop *l) { return l == &main_loop; }
+
+ak_loop *ak_loop_new(void) {
+	ak_loop *l = ak_alloc(sizeof *l);
+	memset(l, 0, sizeof *l);
+	ak_mutex_init(&l->post_mu);
+	ak_mutex_init(&l->timer_mu);
+	ak_cond_init(&l->post_cond);
+	l->post_cond_ready = true;
+	return l;
+}
+
+void *ak_loop_slot(ak_loop *l, int key) { return l->slots[key]; }
+
+void ak_loop_set_slot(ak_loop *l, int key, void *p, void (*drop)(void *p)) {
+	l->slots[key] = p;
+	l->slot_drop[key] = drop;
+}
+
+void ak_loop_free(ak_loop *l) {
+	if (!l || l == &main_loop) return;
+	for (int i = 0; i < AK_LOOP_NSLOTS; i++)
+		if (l->slots[i] && l->slot_drop[i]) l->slot_drop[i](l->slots[i]);
+	ak_free(l->ready.items);
+	ak_vec_free(&l->posted);
+	ak_vec_free(&l->running);
+	ak_vec_free(&l->timers);
+	ak_mutex_destroy(&l->post_mu);
+	ak_mutex_destroy(&l->timer_mu);
+	ak_cond_destroy(&l->post_cond);
+	ak_free(l);
+}
+
+ak_loop *ak_loop_enter(ak_loop *l) {
+	ak_loop *was = cur;
+	cur = l ? l : &main_loop;
+	return was;
+}
+
+void ak_loop_set_wake(ak_loop *l, void (*wake)(void *ctx), void *ctx) {
+	ak_mutex_lock(&l->post_mu);
+	l->wake = wake;
+	l->wake_ctx = ctx;
+	ak_mutex_unlock(&l->post_mu);
+}
+
+// ---- The ready queue: a ring of callbacks ----
+
+void ak_ready(ak_cb cb, void *ctx) {
+	ak_loop *l = cur;
+	if (l->ready.len == l->ready.cap) {
+		uint32_t c = l->ready.cap ? l->ready.cap * 2 : 64;
+		item *n = ak_alloc(sizeof(item) * c);
+		for (uint32_t i = 0; i < l->ready.len; i++) n[i] = l->ready.items[(l->ready.head + i) % l->ready.cap];
+		ak_free(l->ready.items);
+		l->ready.items = n;
+		l->ready.head = 0;
+		l->ready.cap = c;
+	}
+	l->ready.items[(l->ready.head + l->ready.len) % l->ready.cap] = (item){cb, ctx};
+	l->ready.len++;
+}
+
+bool ak_sched_has_ready(void) { return cur->ready.len > 0; }
+
+static void arm_trim(ak_loop *l);
+
+bool ak_sched_run(void) {
+	ak_loop *l = cur;
+	bool ran = false;
+	while (l->ready.len) {
+		item it = l->ready.items[l->ready.head];
+		l->ready.head = (l->ready.head + 1) % l->ready.cap;
+		l->ready.len--;
+		it.cb(it.ctx);
+		ran = true;
+	}
+	if (ran) arm_trim(l);
+	return ran;
+}
+
+// ---- Posted callbacks, from any thread ----
+
+static void hold_of(ak_loop *l, int d) {
+	ak_mutex_lock(&l->post_mu);
+	l->holds += d;
+	if (d < 0 && l->post_cond_ready) ak_cond_broadcast(&l->post_cond);
+	ak_mutex_unlock(&l->post_mu);
+}
+
+void ak_sched_hold(void) { hold_of(cur, 1); }
+void ak_sched_unhold(void) { hold_of(cur, -1); }
+void ak_loop_hold(ak_loop *l) { hold_of(l, 1); }
+
+void ak_loop_unhold(ak_loop *l) {
+	hold_of(l, -1);
+	// A loop that waits for its holds to go (a server's, ending) is
+	// woken to see it.
+	if (l != &main_loop) ak_loop_wake(l);
+}
+
+bool ak_loop_held(ak_loop *l) {
+	ak_mutex_lock(&l->post_mu);
+	bool h = l->holds > 0;
+	ak_mutex_unlock(&l->post_mu);
+	return h;
+}
+
+bool ak_sched_held(void) { return ak_loop_held(cur); }
+
+void ak_sched_wait_posted(void) {
+	ak_loop *l = cur;
+	ak_mutex_lock(&l->post_mu);
+	if (!l->post_cond_ready) {
+		ak_cond_init(&l->post_cond);
+		l->post_cond_ready = true;
+	}
+	while (l->posted.len == 0 && l->holds > 0) ak_cond_wait(&l->post_cond, &l->post_mu);
+	ak_mutex_unlock(&l->post_mu);
+}
+
+static void host_wake(void *ctx) {
+	ak_loop *l = ctx;
+	if (l->wake_host) l->wake_host();
+}
+
+void ak_sched_set_wake(void (*wake)(void)) {
+	// The host's post callback, without a context: the main loop's.
+	ak_loop *l = &main_loop;
+	ak_mutex_lock(&l->post_mu);
+	l->wake_host = wake;
+	l->wake = wake ? host_wake : NULL;
+	l->wake_ctx = l;
+	ak_mutex_unlock(&l->post_mu);
+}
+
+void ak_loop_wake(ak_loop *l) {
+	ak_mutex_lock(&l->post_mu);
+	void (*w)(void *) = l->wake;
+	void *c = l->wake_ctx;
+	ak_mutex_unlock(&l->post_mu);
+	if (w) w(c);
+}
+
+void ak_sched_wake(void) { ak_loop_wake(cur); }
+
+void ak_loop_post(ak_loop *l, ak_cb cb, void *ctx) {
+	ak_mutex_lock(&l->post_mu);
+	bool first = l->posted.len == 0;
+	ak_vec_push(&l->posted, ((item){cb, ctx}));
+	if (l->post_cond_ready) ak_cond_broadcast(&l->post_cond);
+	void (*w)(void *) = l->wake;
+	void *c = l->wake_ctx;
+	if (!l->main) {
+		// A server's loop is woken under its lock: one that's ending lets
+		// its wake go (ak_loop_set_wake, NULL) under it too, so a post
+		// never wakes what's gone.
+		if (first && w) w(c);
+		ak_mutex_unlock(&l->post_mu);
+		return;
+	}
+	ak_mutex_unlock(&l->post_mu);
+	if (first && w) w(c);
+}
+
+void ak_post(ak_cb cb, void *ctx) { ak_loop_post(cur, cb, ctx); }
+
+bool ak_loop_has_posted(ak_loop *l) {
+	ak_mutex_lock(&l->post_mu);
+	bool any = l->posted.len > 0;
+	ak_mutex_unlock(&l->post_mu);
+	return any;
+}
+
+// run_nested runs what's posted when a posted callback had the host run
+// them again (a modal dialog's loop, which handles the host's wake): the
+// outer run is going through running, so these are taken whole into a
+// vector of their own.
+static void run_nested(ak_loop *l) {
+	for (;;) {
+		ak_mutex_lock(&l->post_mu);
+		AK_VEC(item) t = {l->posted.data, l->posted.len, l->posted.cap};
+		l->posted.data = NULL;
+		l->posted.len = l->posted.cap = 0;
+		ak_mutex_unlock(&l->post_mu);
+		for (uint32_t i = 0; i < t.len; i++) t.data[i].cb(t.data[i].ctx);
+		bool done = t.len == 0;
+		ak_mutex_lock(&l->post_mu);
+		if (!l->posted.data) {  // its buffer back, for the next posts
+			l->posted.data = t.data;
+			l->posted.cap = t.cap;
+			t.data = NULL;
+		}
+		ak_mutex_unlock(&l->post_mu);
+		ak_vec_free(&t);
+		if (done) return;
+	}
+}
+
+void ak_sched_run_posted(void) {
+	ak_loop *l = cur;
+	if (l->running_posted) {
+		run_nested(l);
+		ak_sched_run();
+		return;
+	}
+	l->running_posted++;
+	for (;;) {
+		ak_mutex_lock(&l->post_mu);
+		// Swap the queues so callbacks can post again without deadlock.
+		AK_VEC(item) t = {l->posted.data, l->posted.len, l->posted.cap};
+		l->posted.data = l->running.data;
+		l->posted.len = 0;
+		l->posted.cap = l->running.cap;
+		l->running.data = t.data;
+		l->running.len = t.len;
+		l->running.cap = t.cap;
+		ak_mutex_unlock(&l->post_mu);
+		if (l->running.len == 0) break;
+		for (uint32_t i = 0; i < l->running.len; i++) l->running.data[i].cb(l->running.data[i].ctx);
+		l->running.len = 0;
+		// What those callbacks made ready runs before the next batch: a
+		// thread that posts as fast as the main thread runs (a busy
+		// server's) would otherwise keep the ready queue waiting, and
+		// every task that ended with it (its coroutine, what it held)
+		// until the posts paused. running is empty, so the ready
+		// callbacks run as they would after the loop.
+		l->running_posted--;
+		ak_sched_run();
+		l->running_posted++;
+	}
+	l->running_posted--;
+	ak_sched_run();
+}
+
+// ---- Timers ----
+
 static void (*host_schedule)(uint64_t, int64_t);
 static void (*host_cancel)(uint64_t);
 static bool manual;
@@ -186,53 +301,56 @@ int64_t ak_sched_wall(void) { return manual ? AK_TEST_EPOCH + manual_now : ak_wa
 
 static bool less(const timer *a, const timer *b) { return a->at < b->at || (a->at == b->at && a->id < b->id); }
 
-static void heap_push(timer t) {
-	ak_vec_push(&timers, t);
-	uint32_t i = timers.len - 1;
+static void heap_push(ak_loop *l, timer t) {
+	ak_vec_push(&l->timers, t);
+	uint32_t i = l->timers.len - 1;
+	timer *h = l->timers.data;
 	while (i > 0) {
 		uint32_t p = (i - 1) / 2;
-		if (!less(&timers.data[i], &timers.data[p])) break;
-		timer x = timers.data[i];
-		timers.data[i] = timers.data[p];
-		timers.data[p] = x;
+		if (!less(&h[i], &h[p])) break;
+		timer x = h[i];
+		h[i] = h[p];
+		h[p] = x;
 		i = p;
 	}
 }
 
-static void heap_fix(uint32_t i) {
+static void heap_fix(ak_loop *l, uint32_t i) {
+	timer *h = l->timers.data;
 	for (;;) {
-		uint32_t l = 2 * i + 1, r = l + 1, m = i;
-		if (l < timers.len && less(&timers.data[l], &timers.data[m])) m = l;
-		if (r < timers.len && less(&timers.data[r], &timers.data[m])) m = r;
+		uint32_t a = 2 * i + 1, b = a + 1, m = i;
+		if (a < l->timers.len && less(&h[a], &h[m])) m = a;
+		if (b < l->timers.len && less(&h[b], &h[m])) m = b;
 		if (m == i) break;
-		timer x = timers.data[i];
-		timers.data[i] = timers.data[m];
-		timers.data[m] = x;
+		timer x = h[i];
+		h[i] = h[m];
+		h[m] = x;
 		i = m;
 	}
 }
 
-static timer heap_pop(void) {
-	timer t = timers.data[0];
-	timers.data[0] = timers.data[--timers.len];
-	if (timers.len) heap_fix(0);
+static timer heap_pop(ak_loop *l) {
+	timer t = l->timers.data[0];
+	l->timers.data[0] = l->timers.data[--l->timers.len];
+	if (l->timers.len) heap_fix(l, 0);
 	return t;
 }
 
-static bool heap_remove(uint64_t id, timer *out) {
-	for (uint32_t i = 0; i < timers.len; i++) {
-		if (timers.data[i].id != id) continue;
-		*out = timers.data[i];
-		timers.data[i] = timers.data[--timers.len];
-		if (i < timers.len) {
-			heap_fix(i);
+static bool heap_remove(ak_loop *l, uint64_t id, timer *out) {
+	timer *h = l->timers.data;
+	for (uint32_t i = 0; i < l->timers.len; i++) {
+		if (h[i].id != id) continue;
+		*out = h[i];
+		h[i] = h[--l->timers.len];
+		if (i < l->timers.len) {
+			heap_fix(l, i);
 			// It may also need to move up.
 			while (i > 0) {
 				uint32_t p = (i - 1) / 2;
-				if (!less(&timers.data[i], &timers.data[p])) break;
-				timer x = timers.data[i];
-				timers.data[i] = timers.data[p];
-				timers.data[p] = x;
+				if (!less(&h[i], &h[p])) break;
+				timer x = h[i];
+				h[i] = h[p];
+				h[p] = x;
 				i = p;
 			}
 		}
@@ -241,44 +359,48 @@ static bool heap_remove(uint64_t id, timer *out) {
 	return false;
 }
 
-static bool expired_posted;
-
-// run_expired runs, on the main thread, every timer that's due. The
-// timer thread only wakes the main thread; it never runs or removes a
-// timer, so a cancel on the main thread is final.
+// run_expired runs, on the loop's thread, every timer that's due. The
+// main loop's timer thread only wakes the main thread; it never runs or
+// removes a timer, so a cancel on the main thread is final.
 static void run_expired(void *arg) {
-	AK_UNUSED(arg);
+	ak_loop *l = arg;
 	for (;;) {
-		ak_mutex_lock(&timer_mu);
-		expired_posted = false;
-		if (timers.len == 0 || timers.data[0].at > ak_sched_now()) {
-			if (timer_thread_started) ak_cond_signal(&timer_cond);
-			ak_mutex_unlock(&timer_mu);
+		ak_mutex_lock(&l->timer_mu);
+		l->expired_posted = false;
+		if (l->timers.len == 0 || l->timers.data[0].at > ak_sched_now()) {
+			if (l->timer_thread_started) ak_cond_signal(&l->timer_cond);
+			ak_mutex_unlock(&l->timer_mu);
 			return;
 		}
-		timer t = heap_pop();
-		ak_mutex_unlock(&timer_mu);
+		timer t = heap_pop(l);
+		ak_mutex_unlock(&l->timer_mu);
 		t.cb(t.ctx);
 	}
 }
 
+void ak_loop_run_timers(ak_loop *l) {
+	AK_ASSERT(l == cur);
+	run_expired(l);
+}
+
 static void timer_thread(void *arg) {
 	AK_UNUSED(arg);
-	ak_mutex_lock(&timer_mu);
+	ak_loop *l = &main_loop;
+	ak_mutex_lock(&l->timer_mu);
 	for (;;) {
-		if (timers.len == 0 || expired_posted) {
-			ak_cond_wait(&timer_cond, &timer_mu);
+		if (l->timers.len == 0 || l->expired_posted) {
+			ak_cond_wait(&l->timer_cond, &l->timer_mu);
 			continue;
 		}
 		int64_t now = ak_now_ns();
-		if (timers.data[0].at > now) {
-			ak_cond_wait_ns(&timer_cond, &timer_mu, timers.data[0].at - now);
+		if (l->timers.data[0].at > now) {
+			ak_cond_wait_ns(&l->timer_cond, &l->timer_mu, l->timers.data[0].at - now);
 			continue;
 		}
-		expired_posted = true;
-		ak_mutex_unlock(&timer_mu);
-		ak_post(run_expired, NULL);
-		ak_mutex_lock(&timer_mu);
+		l->expired_posted = true;
+		ak_mutex_unlock(&l->timer_mu);
+		ak_loop_post(l, run_expired, l);
+		ak_mutex_lock(&l->timer_mu);
 	}
 }
 
@@ -293,87 +415,114 @@ void ak_sched_manual_clock(bool on) {
 }
 
 uint64_t ak_after(int64_t ns, ak_cb cb, void *ctx) {
+	ak_loop *l = cur;
 	if (ns < 0) ns = 0;
-	ak_mutex_lock(&timer_mu);
-	uint64_t id = ++next_timer_id;
+	ak_mutex_lock(&l->timer_mu);
+	uint64_t id = ++l->next_timer_id;
 	// Due at now + ns, or (a sleep past int's range) never.
 	int64_t now = ak_sched_now();
 	timer t = {id, ns > INT64_MAX - now ? INT64_MAX : now + ns, cb, ctx};
-	heap_push(t);
-	bool thread = !manual && !host_schedule;
-	if (thread && !timer_thread_started) {
-		ak_cond_init(&timer_cond);
-		timer_thread_started = ak_thread_start(timer_thread, NULL);
-		if (!timer_thread_started) ak_panic("ak_after: no timer thread and no host timers");
+	heap_push(l, t);
+	// The main loop's timers are a thread's (or the host's); a server's
+	// loop waits for its own, its thread's poll timed to the next.
+	bool thread = l->main && !manual && !host_schedule;
+	if (thread && !l->timer_thread_started) {
+		ak_cond_init(&l->timer_cond);
+		l->timer_thread_started = ak_thread_start(timer_thread, NULL);
+		if (!l->timer_thread_started) ak_panic("ak_after: no timer thread and no host timers");
 	}
-	if (thread) ak_cond_signal(&timer_cond);
-	ak_mutex_unlock(&timer_mu);
-	if (!manual && host_schedule) host_schedule(id, ns);
+	if (thread) ak_cond_signal(&l->timer_cond);
+	ak_mutex_unlock(&l->timer_mu);
+	if (l->main && !manual && host_schedule) host_schedule(id, ns);
 	return id;
 }
 
 void ak_timer_cancel(uint64_t id) {
+	ak_loop *l = cur;
 	timer t;
-	ak_mutex_lock(&timer_mu);
-	bool found = heap_remove(id, &t);
-	ak_mutex_unlock(&timer_mu);
-	if (found && host_cancel && !manual) host_cancel(id);
+	ak_mutex_lock(&l->timer_mu);
+	bool found = heap_remove(l, id, &t);
+	ak_mutex_unlock(&l->timer_mu);
+	if (found && l->main && host_cancel && !manual) host_cancel(id);
 }
 
 void ak_timer_fire(uint64_t id) {
+	ak_loop *l = &main_loop;
 	timer t;
-	ak_mutex_lock(&timer_mu);
-	bool found = heap_remove(id, &t);
-	ak_mutex_unlock(&timer_mu);
+	ak_mutex_lock(&l->timer_mu);
+	bool found = heap_remove(l, id, &t);
+	ak_mutex_unlock(&l->timer_mu);
 	if (found) t.cb(t.ctx);
 }
 
 // ---- Giving memory back ----
 //
-// A turn of the main thread's work that grew its allocator's heap (a
+// A turn of a loop's work that grew its thread's allocator heap (a
 // spike: a big file parsed, a long list built) has what it freed given
 // back to the system a while later (ak_alloc_trim), as the app goes quiet
 // or, if it's still busy, then: an app that stops allocating doesn't keep
 // the spike's memory. One timer at a time, armed only when the heap grew
 // again, so an idle app isn't woken; none under a test's clock.
 #define TRIM_AFTER ((int64_t)2000000000)
-static bool trim_armed;
 
 static void trim(void *ctx) {
-	AK_UNUSED(ctx);
-	trim_armed = false;
+	ak_loop *l = ctx;
+	l->trim_armed = false;
 	ak_alloc_trim();
 }
 
-static void arm_trim(void) {
-	if (trim_armed || manual || !ak_alloc_grown()) return;
-	trim_armed = true;
+static void arm_trim(ak_loop *l) {
+	if (l->trim_armed || manual || !ak_alloc_grown()) return;
+	l->trim_armed = true;
 	// The scheduler's own allocation (a timer), not what a test counts.
 	uint64_t count = ak_alloc_count, bytes = ak_alloc_bytes;
-	ak_after(TRIM_AFTER, trim, NULL);
+	ak_after(TRIM_AFTER, trim, l);
 	ak_alloc_count = count, ak_alloc_bytes = bytes;
 }
 
-bool ak_sched_next_timer(int64_t *at) {
-	ak_mutex_lock(&timer_mu);
-	bool any = timers.len > 0;
-	if (any) *at = timers.data[0].at;
-	ak_mutex_unlock(&timer_mu);
+bool ak_loop_next_timer(ak_loop *l, int64_t *at) {
+	ak_mutex_lock(&l->timer_mu);
+	bool any = l->timers.len > 0;
+	if (any) *at = l->timers.data[0].at;
+	ak_mutex_unlock(&l->timer_mu);
+	return any;
+}
+
+bool ak_sched_next_timer(int64_t *at) { return ak_loop_next_timer(cur, at); }
+
+void ak_loop_cancel_trim(ak_loop *l) {
+	// A loop that's ending: its trim timer, if armed, goes with it.
+	ak_mutex_lock(&l->timer_mu);
+	for (uint32_t i = 0; i < l->timers.len; i++) {
+		if (l->timers.data[i].cb != trim) continue;
+		timer t;
+		heap_remove(l, l->timers.data[i].id, &t);
+		l->trim_armed = false;
+		break;
+	}
+	ak_mutex_unlock(&l->timer_mu);
+}
+
+bool ak_loop_has_timers(ak_loop *l) {
+	ak_mutex_lock(&l->timer_mu);
+	bool any = l->timers.len > 0;
+	ak_mutex_unlock(&l->timer_mu);
 	return any;
 }
 
 void ak_sched_advance(int64_t ns) {
 	AK_ASSERT(manual);
+	ak_loop *l = cur;
 	int64_t until = manual_now + ns;
 	for (;;) {
-		ak_mutex_lock(&timer_mu);
-		if (timers.len == 0 || timers.data[0].at > until) {
-			ak_mutex_unlock(&timer_mu);
+		ak_mutex_lock(&l->timer_mu);
+		if (l->timers.len == 0 || l->timers.data[0].at > until) {
+			ak_mutex_unlock(&l->timer_mu);
 			break;
 		}
-		timer t = heap_pop();
+		timer t = heap_pop(l);
 		manual_now = t.at;
-		ak_mutex_unlock(&timer_mu);
+		ak_mutex_unlock(&l->timer_mu);
 		t.cb(t.ctx);
 		ak_sched_run();
 	}

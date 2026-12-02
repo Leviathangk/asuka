@@ -687,6 +687,11 @@ func (c *Checker) funcBody(f *Function) {
 	if d.Native.IsValid() && trackedNative(f.Pkg.Path, f.name) {
 		ctx.readsState = true
 	}
+	if d.Native.IsValid() && !d.Pure.IsValid() && !d.AnyThread.IsValid() {
+		// The main thread's: a platform fn that isn't pure or anythread
+		// (rfcs/0020).
+		ctx.main = &mainUse{native: true, what: "is a platform fn the main thread runs"}
+	}
 	ctx.Async = f.Sig.Async
 	ctx.Throws = f.Sig.Throws
 	ctx.Result = f.Sig.Result

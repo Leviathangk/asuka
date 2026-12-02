@@ -1159,6 +1159,12 @@ const asuka_linux_t *asuka_linux(void);
 // alone are loaded until something calls asuka_linux().
 const asuka_linux_t *asuka_linux_glib(void);
 
+// asuka_linux_on_glib has fn called once GLib's stack is loaded (on the
+// thread that loads it, the first time; at once, if it's loaded
+// already): a program's host, which runs the core's own loop until a
+// package needs GLib's main context, then GLib's main loop.
+void asuka_linux_on_glib(void (*fn)(void));
+
 // G(name) is a function of asuka_linux's: it must be loaded (asuka_linux()
 // isn't NULL) first.
 #define G(name) (asuka_linux_fns.name)

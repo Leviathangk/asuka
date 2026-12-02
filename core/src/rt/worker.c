@@ -8,8 +8,9 @@
 // lets). worker.call(w, c, kind) queues a call: c, a closure whose
 // captures are the call's arguments (deep-copied over) and whose one
 // parameter is the state, runs on the thread in the order calls were
-// made; its result (or error) is deep-copied back, and the main thread
-// settles the call's future (ak_post). The state is made, used and freed
+// made; its result (or error) is deep-copied back, and the loop that
+// called (the main thread's, or a server's loop's: rfcs/0020) settles
+// the call's future (ak_loop_post). The state is made, used and freed
 // on the thread only, so its reference counts stay plain ones.
 //
 // Stopping. A worker belongs to the owner it was made under (a
@@ -47,11 +48,13 @@
 
 typedef struct wcall {
 	ak_closure *c;     // the copy the thread runs, and lets go of
-	ak_closure *orig;  // what it was copied from: the main thread's, retained
-	ak_future *fut;    // retained; touched on the main thread only
+	ak_closure *orig;  // what it was copied from: the caller's, retained
+	ak_future *fut;    // retained; touched on loop's thread only
+	ak_loop *loop;     // the caller's, which the result is delivered to
 	ak_kind kind;
 	ak_val result;
 	void *err;
+	bool cancelled;  // stopped before it ran: its future fails with the cancellation
 	struct wcall *next;
 } wcall;
 
@@ -63,7 +66,10 @@ typedef struct wstate {
 	ak_cond cond;
 	wcall *head, *tail;  // under mu
 	bool stop;           // under mu: no more calls; the thread ends once head is
-	bool stopping;       // main thread: a stop was asked for (and the scheduler held)
+	// A stop was asked for (and the maker's loop held): set on the maker's
+	// loop, read by any loop that calls.
+	atomic_bool stopping;
+	ak_loop *loop;       // the maker's: where the state's ends are let go of
 	ak_closure *init;    // the copy the thread makes the state with (and lets go of)
 	ak_closure *orig;    // what it was copied from: the main thread's, retained
 	// In place: its state, on the main thread, or the error its init
@@ -102,15 +108,22 @@ static void state_release(wstate *s) {
 
 static void deliver(void *p) {
 	wcall *c = p;
-	if (c->err) ak_future_reject(c->fut, c->err);
-	else ak_future_resolve(c->fut, c->result);
+	if (c->cancelled) {
+		ak_throw_cancel();
+		ak_future_reject(c->fut, ak_error_take());
+		ak_release(c->c);  // never run: the caller's copy to let go of
+	} else if (c->err) {
+		ak_future_reject(c->fut, c->err);
+	} else {
+		ak_future_resolve(c->fut, c->result);
+	}
 	ak_release(c->fut);
 	ak_release(c->orig);
 	ak_free(c);
 	ak_sched_unhold();
 }
 
-// stopped: the thread has let go of the state (main thread). The init
+// stopped: the thread has let go of the state (the maker's loop). The init
 // goes here, last: it holds the module the state was made with.
 static void stopped(void *p) {
 	wstate *s = p;
@@ -153,13 +166,13 @@ static void run(void *p) {
 		}
 		ak_release(c->c);
 		c->c = NULL;
-		ak_post(deliver, c);
+		ak_loop_post(c->loop, deliver, c);
 	}
 	ak_release(env.p);
 	ak_release(err);
 	ak_release(s->init);
 	s->init = NULL;
-	ak_post(stopped, s);
+	ak_loop_post(s->loop, stopped, s);
 }
 
 // ---- The main thread's side ----
@@ -190,18 +203,16 @@ static void stop(wstate *s, bool cancel) {
 	ak_mutex_unlock(&s->mu);
 	if (!s->stopping) {
 		s->stopping = true;
-		ak_sched_hold();  // until the thread has let go of the state (stopped)
+		ak_loop_hold(s->loop);  // until the thread has let go of the state (stopped)
 	}
 	while (queued) {
 		wcall *c = queued;
 		queued = c->next;
-		ak_throw_cancel();
-		ak_future_reject(c->fut, ak_error_take());
-		ak_release(c->fut);
-		ak_release(c->c);  // never the thread's: it's the main thread's to let go of
-		ak_release(c->orig);
-		ak_free(c);
-		ak_sched_unhold();
+		// Each fails on the loop that called: one a server's loop made is
+		// its to settle and let go of.
+		c->cancelled = true;
+		if (c->loop == ak_loop_current()) deliver(c);
+		else ak_loop_post(c->loop, deliver, c);
 	}
 }
 
@@ -218,6 +229,8 @@ static void handle_drop(ak_opaque *o) {
 	state_release(w->s);
 }
 
+bool ak_shareable_opaque(const ak_opaque *o) { return o && o->drop == handle_drop; }
+
 static wstate *state_of(ak_val v) {
 	ak_worker *w = v.p;
 	if (!w || w->h.h.tag != AK_TAG_OPAQUE || w->h.drop != handle_drop) ak_panic("worker: not a worker");
@@ -232,6 +245,8 @@ static ak_val new_fn(ak_val *args, uint32_t nargs) {
 	wstate *s = ak_alloc(sizeof *s);
 	memset(s, 0, sizeof *s);
 	atomic_init(&s->rc, 1);
+	atomic_init(&s->stopping, false);
+	s->loop = ak_loop_current();
 	ak_worker *w = ak_opaque_new(AK_TAG_OPAQUE, sizeof *w, handle_drop);
 	w->s = s;
 	if (ak_worker_elsewhere && ak_worker_elsewhere->start(init, &s->id)) {
@@ -294,6 +309,7 @@ static ak_val call_fn(ak_val *args, uint32_t nargs) {
 	wc->orig = ak_retain(c);
 	wc->fut = ak_retain(f);
 	f->held = 1;  // the call's reference, until it's delivered
+	wc->loop = ak_loop_current();
 	wc->kind = k;
 	ak_sched_hold();  // until deliver runs, or the call is cancelled
 	ak_mutex_lock(&s->mu);

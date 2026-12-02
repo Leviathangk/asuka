@@ -39,7 +39,7 @@ fn device() -> time.Zone {
 
 /// A clock that only goes forward (the system's time can be set back):
 /// for measuring how long something takes.
-pub platform fn monotonic() -> Duration
+pub anythread platform fn monotonic() -> Duration
 
 /// How long it's been since t.
 pub fn since(t: time.Time) -> Duration = now().sub(t)
@@ -80,6 +80,6 @@ pub fn ticker(every: Duration) -> Ticker {
   return Ticker(ticks: ticks, stop: () => { stopped = true })
 }
 
-platform fn wallNanos() -> int
-platform fn offset(unix: int) -> int
-platform fn zoneName() -> string
+anythread platform fn wallNanos() -> int
+anythread platform fn offset(unix: int) -> int
+anythread platform fn zoneName() -> string

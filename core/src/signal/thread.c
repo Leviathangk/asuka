@@ -19,17 +19,27 @@ static uintptr_t self(void) { return (uintptr_t)pthread_self(); }
 #define g ak_sig
 
 void ak_signal_bind_thread(void) {
-	g->main_thread = self();
-	g->thread_bound = true;
+	ak_graph *m = ak_signal_main_graph();
+	m->main_thread = self();
+	m->thread_bound = true;
 }
 
-bool ak_signal_on_main_thread(void) { return !g->thread_bound || self() == g->main_thread; }
+void ak_signal_bind_graph_thread(ak_graph *n) {
+	n->main_thread = self();
+	n->thread_bound = true;
+}
+
+bool ak_signal_on_main_thread(void) {
+	const ak_graph *m = ak_signal_main_graph();
+	return !m->thread_bound || self() == m->main_thread;
+}
 
 // ak_sig_check_thread reports whether the caller may write; in debug
-// builds, a write off the main thread panics.
+// builds, a write off the graph's thread (the main thread's, or a
+// server's loop's for its own) panics.
 bool ak_sig_check_thread(void) {
 #if defined(AK_DEBUG) || defined(AK_TEST)
-	if (AK_UNLIKELY(!ak_signal_on_main_thread())) {
+	if (AK_UNLIKELY(g->thread_bound && self() != g->main_thread)) {
 		ak_sig_panic(NULL, "signal: write off the main thread; use asuka_post");
 		return false;
 	}

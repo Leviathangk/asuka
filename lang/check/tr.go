@@ -110,6 +110,7 @@ func (c *Checker) trCall(e *syntax.CallExpr, fn *syntax.MemberExpr, tr *TrName) 
 		// the language where a binding calls it (and spawn can't).
 		c.ctx.readsState = true
 	}
+	c.noteMain(e, "says a message of tr, which follows the app's language")
 	if c.pkg != nil && (StdPath(c.pkg.Path) || DependencyPath(c.pkg.Path)) {
 		c.errorf(fn.X, diag.TrInPackage, "tr is the app's catalogs: a package can't say their messages (take the text as a parameter)")
 	}

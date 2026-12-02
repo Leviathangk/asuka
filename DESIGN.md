@@ -31,7 +31,7 @@ large audience before 1.0.
 | Memory | Reference counting, copy on write; owners dispose explicitly | No GC pauses; values can't make cycles. |
 | Retained or immediate | Retained | Native widgets are retained objects that own focus, selection, IME, scroll and accessibility state. |
 | Reactivity | Fine-grained signals (alien-signals' algorithm, Solid's owners), no virtual tree | A write re-runs only what read it, and each binding sends only the prop it sets. |
-| Threads | The core runs on the platform's main thread; `spawn` runs values-only work on workers | Native callbacks that need answers synchronously (list data sources, text field delegates, measurement) call straight into the core. |
+| Threads | The core runs on the platform's main thread; `spawn` runs values-only work on workers; a server with `workers` runs its handlers on loops of their own (rfcs/0020) | Native callbacks that need answers synchronously (list data sources, text field delegates, measurement) call straight into the core. |
 | Core ↔ native contract | Batched mount operations (`ops`), encoded once per batch | One crossing per batch, the same stream in process and over a socket. |
 | Layout | Our own engine (core/src/layout): CSS block, flexbox and grid, checked against Chrome, measured by the host | One layout for every platform, with the semantics web and React Native developers know. |
 | iOS host | Swift + UIKit, the core linked as a static library | UIKit subclasses and delegates are trivial in Swift. Not SwiftUI: it is a second reconciler. |
@@ -248,7 +248,10 @@ Rules:
   each of its next runs. Disposal is explicit and tested.
 - Writes during an event handler are batched until the handler returns
   (or awaits). Writes are legal only on the main thread; worker threads
-  only compute values (`spawn`).
+  only compute values (`spawn`). A server's loops (rfcs/0020) each have
+  a graph of their own (`ak_sig`, thread-local: the main thread's
+  first), which holds their handlers' tasks' owners and nothing the
+  main thread's reads.
 - Render effects (the UI's bindings) run before user effects within a
   flush. A write inside a memo is an error; effects that keep dirtying
   each other stop after 100 passes, naming the effect.
@@ -2044,7 +2047,38 @@ accepting, lets requests in flight answer, then disposes the owner. An
 open connection holds the scheduler, so a test's loop waits for what
 it posts. With TLS (HTTPS), each connection has a session of platform/net's
 TLS between its socket and its buffers, on the server's thread, its
-handshake within the header timeout.
+handshake within the header timeout. The thread posts the requests it
+read in a turn as one callback, and is woken for replies only when its
+queue was empty; it watches its sockets with epoll (Linux, Android) or
+kqueue (Apple's), each connection's interest changed only when it
+changes and the timeouts swept when the soonest is due, else poll()
+(WSAPoll).
+
+With `workers: n` (rfcs/0020), a server is n **loops**: each a thread
+with its own scheduler (an `ak_loop`: sched.c's ready ring, posted
+queue, timers and holds, reached through a thread-local, the main
+thread's loop the first), its own signal graph and owner, and its own
+listening socket (`SO_REUSEPORT` on Linux, so the system spreads the
+connections; elsewhere one socket the loops share). A loop does the
+I/O above and runs the handlers itself, a request read, handled and
+answered on one thread, a connection its loop's from accept to close.
+The dispatch closure is shared: `serve` checks it (`ak_share`: no
+state, store, view, task, var box or runtime object but a worker's
+handle; no closure whose function is flagged `FMain`, which the
+compiler sets on what uses the main thread's) and freezes it, its
+captures with it, immortal, so every loop reads it without counts and a
+handler that changes a captured value copies it. The main thread holds
+the group: it starts the loops (the first binds every socket), posts
+them close or abort, and answers `close` and `wait` once each has
+ended. What a handler does on a loop answers on that loop: a spawn's
+result, a worker's call, a socket's or a command's operation, a
+timer, sqlite's queries (its connections locked per statement) are
+posted to the loop that asked. A platform interface's methods called
+from a loop run on the main thread, the loop waiting for a sync call's
+answer, an async one's coming back to it; one that takes a callback
+isn't allowed there (the checker says so). A program that loads no
+GLib package runs the core's own loop (Linux's program host hands off
+to GLib's main loop the first time one does).
 
 **platform/net** (TCP, UDP, DNS) is the core's C too (core/src/std/net.c,
 dns.c; the socket shims it shares with the HTTP server in sock.c): one

@@ -34,6 +34,7 @@
 //	os.targetCode() -> int           the prelude's Target: 1 iOS … 6 linux
 //	os.archCode() -> int             os.Arch's case: 1 arm64 … 6 riscv64, 0 unknown
 //	os.executable() -> string?       the running executable, links resolved
+//	os.cores() -> int                the cores the process may run on (its affinity; 1: the web)
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
 #elif !defined(_WIN32)
@@ -71,6 +72,7 @@
 #if defined(__APPLE__)
 #include <crt_externs.h>
 #include <mach-o/dyld.h>
+#include <sys/sysctl.h>
 #endif
 
 #define STR(i) ((ak_str *)args[i].p)
@@ -799,6 +801,46 @@ static ak_val pid_fn(ak_val *args, uint32_t n) {
 #endif
 }
 
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+
+int ak_cores(void) {
+#if defined(_WIN32)
+	// The processors of its group it may run on, or every group's (more
+	// than 64 processors, which one affinity mask can't say).
+	DWORD_PTR mine = 0, sys = 0;
+	int n = 0;
+	if (GetProcessAffinityMask(GetCurrentProcess(), &mine, &sys))
+		for (; mine; mine &= mine - 1) n++;
+	if (GetActiveProcessorGroupCount() > 1) n = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+	return n > 0 ? n : 1;
+#elif defined(__wasm__)
+	return 1;
+#else
+	long n = 0;
+#if defined(__linux__)
+	// The affinity mask (taskset, a container's cpuset): sched_getaffinity
+	// without _GNU_SOURCE's CPU_COUNT, its bits counted here.
+	unsigned long mask[1024 / (8 * sizeof(unsigned long))];
+	long got = syscall(SYS_sched_getaffinity, 0, sizeof mask, mask);
+	for (long i = 0; got > 0 && i < got / (long)sizeof(unsigned long); i++)
+		for (unsigned long m = mask[i]; m; m &= m - 1) n++;
+#elif defined(__APPLE__)
+	int k = 0;
+	size_t len = sizeof k;
+	if (sysctlbyname("hw.activecpu", &k, &len, NULL, 0) == 0) n = k;
+#endif
+	if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
+	return n > 0 ? (int)n : 1;
+#endif
+}
+
+static ak_val cores_fn(ak_val *args, uint32_t n) {
+	AK_UNUSED(args), AK_UNUSED(n);
+	return (ak_val){.i = ak_cores()};
+}
+
 static ak_val ppid_fn(ak_val *args, uint32_t n) {
 	AK_UNUSED(args), AK_UNUSED(n);
 #if defined(_WIN32)
@@ -1039,6 +1081,7 @@ const ak_lib_entry ak_std_os[] = {
 	{"os.targetCode", platform_code_fn},
 	{"os.archCode", arch_code_fn},
 	{"os.executable", executable_fn},
+	{"os.cores", cores_fn},
 	{NULL, NULL},
 };
 

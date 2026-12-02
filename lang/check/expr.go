@@ -398,6 +398,9 @@ func (c *Checker) useMember(m *Member, at syntax.Node) Type {
 // envUse marks the closures between here and the component's body as
 // using its env.
 func (c *Checker) envUse(owner *TypeName, at syntax.Node, name string) {
+	if owner.Kind != WorkerType {
+		c.noteMain(at, "uses %s, %s's", name, owner.name)
+	}
 	for cc := c.ctx; cc != nil; cc = cc.Parent {
 		if (cc.Kind == CtxComponent || cc.Kind == CtxStore) && cc.Comp == owner {
 			return
@@ -1415,6 +1418,7 @@ func (c *Checker) valueMember(e *syntax.MemberExpr, t Type, name string) Type {
 				if c.ctx != nil {
 					c.ctx.readsState = true
 				}
+				c.noteMain(e, "reads a load's %s, which is state", name)
 				if name == "loading" {
 					return Bool
 				}
@@ -1450,6 +1454,7 @@ func (c *Checker) valueMember(e *syntax.MemberExpr, t Type, name string) Type {
 				if c.ctx != nil {
 					c.ctx.readsState = true
 				}
+				c.noteMain(e, "reads %s, %s's, which is state", name, u.Obj.name)
 				c.noteRead(m, e)
 				c.spawnState(e, name)
 				return s.Apply(c.memberType(m))
@@ -1487,6 +1492,7 @@ func (c *Checker) valueMember(e *syntax.MemberExpr, t Type, name string) Type {
 				if c.ctx != nil {
 					c.ctx.readsState = true
 				}
+				c.noteMain(e, "reads a view's %s", name)
 				return Bool
 			}
 		}
@@ -1496,6 +1502,7 @@ func (c *Checker) valueMember(e *syntax.MemberExpr, t Type, name string) Type {
 		c.info.Selections[e] = &Selection{Kind: SelBuiltinField, Recv: t, Name: name, Method: m}
 		if m.Recv == "ref" && c.ctx != nil {
 			c.ctx.readsState = true // a view's state: tracked
+			c.noteMain(e, "reads a view's %s", name)
 		}
 		return res
 	}

@@ -78,7 +78,9 @@ routed screen's pattern), `static` (a type's function: `static fn`) and
 `variant` (a component's variant), `preview` (a
 [preview](components.md#previews), at the top level before its name's
 string), `pure` (before the standard library's `platform fn`s that
-compute from their arguments alone) and `platform` (before `fn`,
+compute from their arguments alone), `anythread` (before its `platform
+fn`s that any thread may call: spawn's, a worker's, a server's with
+workers) and `platform` (before `fn`,
 `async`, `interface`, `component` or `(`: [platform
 code](native.md)) are keywords only there: elsewhere they're names
 (`import platform/camera`).

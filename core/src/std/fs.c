@@ -130,7 +130,7 @@ static void failed_os(void) {
 	case ENOTEMPTY: kind = FAIL_NOT_EMPTY; break;
 	default: kind = FAIL_OTHER;
 	}
-	failed(kind, strerror(e));
+	failed(kind, ak_strerror(e, (char[128]){0}, 128));
 }
 #endif
 

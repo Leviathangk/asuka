@@ -111,6 +111,11 @@ extern AK_TLS uint64_t ak_alloc_bytes;
 // the first to panic reports and aborts; one that panics as it does waits
 // for the process to end.
 AK_NORETURN void ak_panic(const char *fmt, ...) AK_PRINTF(1, 2);
+
+// ak_strerror is strerror(e) written into buf (cap bytes), which it
+// returns: what any thread may call at once (strerror's buffer is the
+// process's on some systems).
+const char *ak_strerror(int e, char *buf, size_t cap);
 // ak_panic_hook, when set, gets a panic's message before the core aborts
 // (platform/crash's record keeps it).
 extern void (*ak_panic_hook)(const char *msg);

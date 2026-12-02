@@ -219,7 +219,7 @@ pub async fn secret(question: string) -> string? {
   return line
 }
 
-platform fn colorsAt(fd: int) -> bool
-platform fn setChoice(fd: int, choice: int)
-platform fn dimension(which: int) -> int
-platform fn setEcho(on: bool) -> bool
+anythread platform fn colorsAt(fd: int) -> bool
+anythread platform fn setChoice(fd: int, choice: int)
+anythread platform fn dimension(which: int) -> int
+anythread platform fn setEcho(on: bool) -> bool

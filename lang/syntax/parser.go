@@ -690,7 +690,7 @@ func (p *parser) declAhead() bool {
 	case TYPE:
 		return isIdentTok(next)
 	case IDENT:
-		return tok == p.tok && (p.benchAhead() || p.previewAhead() || p.pureAhead())
+		return tok == p.tok && (p.benchAhead() || p.previewAhead() || p.pureAhead() || p.anythreadAhead())
 	}
 	return false
 }
@@ -747,6 +747,13 @@ func (p *parser) parseFile() *SourceFile {
 // only before native (rfcs/0018); elsewhere it's a name.
 func (p *parser) pureAhead() bool {
 	return p.tok == IDENT && p.lit == "pure" && p.peek(1) == NATIVE
+}
+
+// anythreadAhead reports whether "anythread" starts an anythread
+// platform fn: a keyword only before platform (rfcs/0020); elsewhere
+// it's a name.
+func (p *parser) anythreadAhead() bool {
+	return p.tok == IDENT && p.lit == "anythread" && p.peek(1) == NATIVE
 }
 
 // describeNode names a node's kind for a message.
@@ -962,10 +969,14 @@ func (p *parser) parseDecl() Decl {
 		setSpan(d, p.span(start))
 		return d
 	}
-	var pure Pos
+	var pure, anythread Pos
 	if p.pureAhead() {
 		// pure platform fn: "pure" is a keyword only here (rfcs/0018).
 		pure = p.pos
+		p.next()
+	} else if p.anythreadAhead() {
+		// anythread platform fn: likewise (rfcs/0020).
+		anythread = p.pos
 		p.next()
 	}
 	if p.tok == IDENT && p.lit == "shader" && p.peek(1) == IDENT {
@@ -1012,7 +1023,7 @@ func (p *parser) parseDecl() Decl {
 			d = p.parseComponent(start, native)
 		case FN, ASYNC:
 			f := p.parseFunc(start)
-			f.Native, f.Pure = native, pure
+			f.Native, f.Pure, f.AnyThread = native, pure, anythread
 			d = f
 		case LPAREN:
 			// platform(prefix) fn: the builtin prefix.f, a table of its own.
@@ -1025,7 +1036,7 @@ func (p *parser) parseDecl() Decl {
 				return &BadDecl{Span: p.span(start)}
 			}
 			f := p.parseFunc(start)
-			f.Native, f.NativePrefix, f.Pure = native, prefix, pure
+			f.Native, f.NativePrefix, f.Pure, f.AnyThread = native, prefix, pure, anythread
 			d = f
 		default:
 			p.errorExpected("'interface', 'component' or 'fn' after 'platform'")
@@ -1083,6 +1094,9 @@ func (p *parser) parseDecl() Decl {
 	}
 	if f, ok := d.(*FuncDecl); pure.IsValid() && (!ok || !f.Pure.IsValid()) {
 		p.error(pure, diag.InvalidModifier, "pure goes before platform fn: a platform interface or component isn't pure")
+	}
+	if f, ok := d.(*FuncDecl); anythread.IsValid() && (!ok || !f.AnyThread.IsValid()) {
+		p.error(anythread, diag.InvalidModifier, "anythread goes before platform fn: a platform interface's methods and a platform component's views are the main thread's")
 	}
 	setPub(d, pub)
 	p.setPrivate(d, priv)
@@ -1502,6 +1516,15 @@ func (p *parser) parseFieldOrMethod(what string, constants bool) Node {
 		p.next()
 		f := p.parseFunc(start)
 		f.Native, f.Pure = native, pure
+		n = f
+	case p.anythreadAhead() && (p.peek(2) == FN || p.peek(2) == ASYNC):
+		// anythread platform fn, a method's (rfcs/0020).
+		at := p.pos
+		p.next()
+		native := p.pos
+		p.next()
+		f := p.parseFunc(start)
+		f.Native, f.AnyThread = native, at
 		n = f
 	case (p.tok == LET || p.tok == VAR) && constants:
 		// A constant of the type (Font.title), in a struct's or an

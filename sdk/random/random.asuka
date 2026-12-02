@@ -11,17 +11,17 @@
 
 /// count bytes of the system's randomness: safe for keys, nonces, salts
 /// and tokens.
-pub platform fn bytes(count: int) -> bytes
+pub anythread platform fn bytes(count: int) -> bytes
 
 /// A random (version 4) UUID, lower-case: 0f8fad5b-d9cb-469f-a165-70867728950e.
-pub platform fn uuid() -> string
+pub anythread platform fn uuid() -> string
 
 /// A float from 0 up to (not including) 1.
-pub platform fn float() -> float
+pub anythread platform fn float() -> float
 
 /// An int from min to max, both included (from max to min when max is
 /// the smaller).
-pub platform fn int(min: int, max: int) -> int
+pub anythread platform fn int(min: int, max: int) -> int
 
 /// true with the probability p (0 to 1).
 pub fn chance(p: float) -> bool = float() < p
@@ -50,4 +50,4 @@ pub fn shuffled<T>(items: [T]) -> [T] {
 
 /// Makes this thread's numbers from now on the ones seed gives: the same
 /// on every run.
-pub platform fn seed(seed: int)
+pub anythread platform fn seed(seed: int)

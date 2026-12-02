@@ -16,6 +16,21 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(__linux__) || defined(__ANDROID__)
+#define AK_EPOLL 1
+#include <sys/epoll.h>
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#define AK_KQUEUE 1
+#include <sys/event.h>
+#include <sys/time.h>
+#endif
+#if !defined(AK_EPOLL)
+#define AK_EPOLL 0
+#endif
+#if !defined(AK_KQUEUE)
+#define AK_KQUEUE 0
+#endif
+
 // tls.h's layer: set by tls.c once a TLS configuration is made.
 const ak_tls_ops *ak_tls_layer = NULL;
 
@@ -186,6 +201,200 @@ void ak_waker_drain(ak_waker *w) {
 #else
 	while (read(w->r, buf, sizeof buf) > 0) {
 	}
+#endif
+}
+
+// ---- The poller ----
+
+// The list poll() is given (the fallback's, and Windows's): one entry a
+// watched socket, found by its token (at[token]: its index + 1).
+typedef struct {
+	AK_VEC(ak_pollfd) fds;
+	AK_VEC(uint32_t) tokens;
+	AK_VEC(uint32_t) at;
+} plist;
+
+struct ak_poller {
+	int fd;  // epoll's or kqueue's; -1: the list
+	plist l;
+};
+
+ak_poller *ak_poller_new(void) {
+	ak_poller *p = ak_alloc(sizeof *p);
+	memset(p, 0, sizeof *p);
+	p->fd = -1;
+#if AK_EPOLL
+	p->fd = epoll_create1(EPOLL_CLOEXEC);
+#elif AK_KQUEUE
+	p->fd = kqueue();
+	if (p->fd >= 0) fcntl(p->fd, F_SETFD, FD_CLOEXEC);
+#endif
+	return p;
+}
+
+void ak_poller_free(ak_poller *p) {
+	if (!p) return;
+#if AK_EPOLL || AK_KQUEUE
+	if (p->fd >= 0) close(p->fd);
+#endif
+	ak_vec_free(&p->l.fds);
+	ak_vec_free(&p->l.tokens);
+	ak_vec_free(&p->l.at);
+	ak_free(p);
+}
+
+static short plist_events(unsigned want) { return (short)(((want & AK_PIN) ? POLLIN : 0) | ((want & AK_POUT) ? POLLOUT : 0)); }
+
+static void plist_set(plist *l, ak_sock s, uint32_t token, unsigned want) {
+	while (l->at.len <= token) ak_vec_push(&l->at, 0);
+	uint32_t i = l->at.data[token];
+	if (i) {
+		l->fds.data[i - 1].fd = s;
+		l->fds.data[i - 1].events = plist_events(want);
+		return;
+	}
+	ak_vec_push(&l->fds, ((ak_pollfd){.fd = s, .events = plist_events(want)}));
+	ak_vec_push(&l->tokens, token);
+	l->at.data[token] = l->fds.len;
+}
+
+static void plist_del(plist *l, uint32_t token) {
+	if (token >= l->at.len || !l->at.data[token]) return;
+	uint32_t i = l->at.data[token] - 1, last = l->fds.len - 1;
+	if (i != last) {
+		l->fds.data[i] = l->fds.data[last];
+		l->tokens.data[i] = l->tokens.data[last];
+		l->at.data[l->tokens.data[i]] = i + 1;
+	}
+	l->fds.len--;
+	l->tokens.len--;
+	l->at.data[token] = 0;
+}
+
+bool ak_poller_set(ak_poller *p, ak_sock s, uint32_t token, uint8_t *watched, unsigned want) {
+	want &= AK_PIN | AK_POUT;
+	unsigned was = *watched & (AK_PIN | AK_POUT);
+	if ((*watched & AK_PWATCHED) && was == want) return true;
+	if (!want) {
+		ak_poller_forget(p, s, token, watched, false);
+		return true;
+	}
+	if (p->fd < 0) {
+		plist_set(&p->l, s, token, want);
+		*watched = (uint8_t)(AK_PWATCHED | want);
+		return true;
+	}
+#if AK_EPOLL
+	struct epoll_event e = {.events = ((want & AK_PIN) ? EPOLLIN : 0) | ((want & AK_POUT) ? EPOLLOUT : 0), .data.u32 = token};
+	int r = epoll_ctl(p->fd, (*watched & AK_PWATCHED) ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, s, &e);
+	if (r != 0 && errno == ENOENT) r = epoll_ctl(p->fd, EPOLL_CTL_ADD, s, &e);
+	if (r != 0 && errno == EEXIST) r = epoll_ctl(p->fd, EPOLL_CTL_MOD, s, &e);
+	if (r != 0) {
+		*watched = 0;
+		return false;
+	}
+#elif AK_KQUEUE
+	struct kevent ch[2];
+	int n = 0;
+	void *ud = (void *)(uintptr_t)token;
+	if ((want ^ was) & AK_PIN) EV_SET(&ch[n++], s, EVFILT_READ, (want & AK_PIN) ? EV_ADD : EV_DELETE, 0, 0, ud);
+	if ((want ^ was) & AK_POUT) EV_SET(&ch[n++], s, EVFILT_WRITE, (want & AK_POUT) ? EV_ADD : EV_DELETE, 0, 0, ud);
+	if (!(*watched & AK_PWATCHED)) {
+		// Nothing of it's watched yet: only what's wanted is added.
+		n = 0;
+		if (want & AK_PIN) EV_SET(&ch[n++], s, EVFILT_READ, EV_ADD, 0, 0, ud);
+		if (want & AK_POUT) EV_SET(&ch[n++], s, EVFILT_WRITE, EV_ADD, 0, 0, ud);
+	}
+	for (int i = 0; i < n; i++) {
+		// One at a time: a delete of what isn't there (ENOENT) doesn't
+		// stop an add.
+		if (kevent(p->fd, &ch[i], 1, NULL, 0, NULL) != 0 && !(ch[i].flags & EV_DELETE)) {
+			*watched = 0;
+			return false;
+		}
+	}
+#endif
+	*watched = (uint8_t)(AK_PWATCHED | want);
+	return true;
+}
+
+void ak_poller_forget(ak_poller *p, ak_sock s, uint32_t token, uint8_t *watched, bool closing) {
+	if (!(*watched & AK_PWATCHED)) return;
+	unsigned was = *watched & (AK_PIN | AK_POUT);
+	*watched = 0;
+	if (p->fd < 0) {
+		plist_del(&p->l, token);
+		return;
+	}
+	if (closing) return;  // closing it forgets it
+#if AK_EPOLL
+	AK_UNUSED(was);
+	struct epoll_event e = {0};
+	epoll_ctl(p->fd, EPOLL_CTL_DEL, s, &e);
+#elif AK_KQUEUE
+	struct kevent ch;
+	if (was & AK_PIN) {
+		EV_SET(&ch, s, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+		kevent(p->fd, &ch, 1, NULL, 0, NULL);
+	}
+	if (was & AK_POUT) {
+		EV_SET(&ch, s, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+		kevent(p->fd, &ch, 1, NULL, 0, NULL);
+	}
+#else
+	AK_UNUSED(s), AK_UNUSED(was);
+#endif
+}
+
+int ak_poller_wait(ak_poller *p, ak_pevent *ev, int cap, int timeout_ms) {
+	if (cap <= 0) return 0;
+	if (p->fd < 0) {
+		plist *l = &p->l;
+		int r = ak_sock_poll(l->fds.data, l->fds.len, timeout_ms);
+		if (r < 0) return AK_SOCK_INTR(ak_sock_err()) ? 0 : -1;
+		int n = 0;
+		for (uint32_t i = 0; i < l->fds.len && n < cap; i++) {
+			short rv = l->fds.data[i].revents;
+			if (!rv) continue;
+			ev[n++] = (ak_pevent){.token = l->tokens.data[i], .in = (rv & POLLIN) != 0, .out = (rv & POLLOUT) != 0, .hup = (rv & (POLLHUP | POLLERR | POLLNVAL)) != 0};
+		}
+		return n;
+	}
+#if AK_EPOLL
+	struct epoll_event es[256];
+	int r = epoll_wait(p->fd, es, cap < 256 ? cap : 256, timeout_ms);
+	if (r < 0) return errno == EINTR ? 0 : -1;
+	for (int i = 0; i < r; i++) {
+		uint32_t e = es[i].events;
+		ev[i] = (ak_pevent){.token = es[i].data.u32, .in = (e & EPOLLIN) != 0, .out = (e & EPOLLOUT) != 0, .hup = (e & (EPOLLHUP | EPOLLERR)) != 0};
+	}
+	return r;
+#elif AK_KQUEUE
+	struct kevent ks[256];
+	struct timespec ts, *t = NULL;
+	if (timeout_ms >= 0) {
+		ts.tv_sec = timeout_ms / 1000;
+		ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+		t = &ts;
+	}
+	int r = kevent(p->fd, NULL, 0, ks, cap < 256 ? cap : 256, t);
+	if (r < 0) return errno == EINTR ? 0 : -1;
+	int n = 0;
+	for (int i = 0; i < r; i++) {
+		struct kevent *k = &ks[i];
+		uint32_t token = (uint32_t)(uintptr_t)k->udata;
+		if (k->flags & EV_ERROR) {
+			ev[n++] = (ak_pevent){.token = token, .hup = true};
+			continue;
+		}
+		// A read's end (EV_EOF) is read as one: what's left first.
+		if (k->filter == EVFILT_READ) ev[n++] = (ak_pevent){.token = token, .in = true};
+		else if (k->filter == EVFILT_WRITE) ev[n++] = (ak_pevent){.token = token, .out = true, .hup = (k->flags & EV_EOF) != 0};
+	}
+	return n;
+#else
+	AK_UNUSED(ev), AK_UNUSED(timeout_ms);
+	return -1;
 #endif
 }
 

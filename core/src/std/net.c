@@ -108,6 +108,7 @@
 #include "base/thread.h"
 #include "signal/signal.h"
 #include "vm/vm.h"
+#include <stdatomic.h>
 
 #include <errno.h>
 #include <stdarg.h>
@@ -344,6 +345,7 @@ ak_val ak_vm_closure_invoke(ak_closure *c, ak_val *args, uint32_t nargs);
 #define LINGER_MS 10                         // busy a moment longer: what loopback delivers
 
 static void op_free(op *o) {
+	if (o->loop && !ak_loop_is_main(o->loop)) ak_loop_unhold(o->loop);
 	ak_free(o->host);
 	ak_free(o->data);
 	ak_free(o->addrs);
@@ -394,7 +396,7 @@ static void sys_text(int e, char *out, size_t cap) {
 #else
 	static ak_mutex mu = AK_MUTEX_INIT;
 	ak_mutex_lock(&mu);
-	snprintf(out, cap, "%s", strerror(e));
+	snprintf(out, cap, "%s", ak_strerror(e, (char[128]){0}, 128));
 	ak_mutex_unlock(&mu);
 #endif
 }
@@ -605,7 +607,7 @@ static struct {
 	ak_mutex mu;
 	cmd *head, *tail;
 	ak_waker wake;
-	bool started, broken;  // main's
+	bool started, broken;  // under mu
 	// The thread's own.
 	lsock **slots;
 	uint32_t nslots;
@@ -630,7 +632,7 @@ static void linger_close(ak_sock fd) {
 }
 
 void ak_net_post_op(op *o) {
-	ak_post(op_done, o);
+	ak_loop_post(o->loop, op_done, o);
 }
 
 static lsock *lsock_new(ak_sock fd, uint8_t kind) {
@@ -1510,16 +1512,21 @@ static void loop_main(void *p) {
 // send_cmd queues k for the net thread, starting it first if it hasn't:
 // false when it can't (no threads, no sockets), k freed.
 static bool send_cmd(cmd *k) {
+	// Started once, by whichever loop sends first.
+	ak_mutex_lock(&L.mu);
 	if (!L.started && !L.broken) {
 		if (ak_sock_startup() && ak_waker_open(&L.wake) && ak_thread_start(loop_main, NULL)) L.started = true;
 		else L.broken = true;
 	}
-	if (!L.started) {
+	bool started = L.started;
+	ak_mutex_unlock(&L.mu);
+	if (!started) {
 		cmd_free(k);
 		return false;
 	}
-	// Held until the net thread has done it.
-	ak_sched_hold();
+	// Held until the net thread has done it: the main loop's hold (a
+	// test's loop waits for it); a server's loop's ops hold their own.
+	ak_loop_hold(ak_loop_main());
 	ak_mutex_lock(&L.mu);
 	if (L.tail) L.tail->next = k;
 	else L.head = k;
@@ -1615,15 +1622,44 @@ struct group {
 	AK_VEC(msock *) socks;
 };
 
-static ak_idmap msocks;  // handle → msock
-static ak_idmap groups;  // owner → group
-static uint64_t next_op = 0;
+// What a loop holds: its sockets (handle → msock), its groups (owner →
+// group) and its servers. The main thread's, and each server's loop's
+// on a thread of its own (rfcs/0020): a socket is the loop's that made
+// it, as the tasks that use it are.
+typedef struct {
+	ak_idmap msocks;
+	ak_idmap groups;
+	AK_VEC(srv *) srvs;
+} side_t;
+
+static side_t main_side;
+static _Atomic uint64_t next_op = 0;
+
+static void side_drop(void *p) {
+	side_t *sd = p;
+	ak_idmap_free(&sd->msocks);
+	ak_idmap_free(&sd->groups);
+	ak_vec_free(&sd->srvs);
+	ak_free(sd);
+}
+
+static side_t *side(void) {
+	ak_loop *l = ak_loop_current();
+	if (ak_loop_is_main(l)) return &main_side;
+	side_t *sd = ak_loop_slot(l, AK_LOOP_NET);
+	if (!sd) {
+		sd = ak_alloc(sizeof *sd);
+		memset(sd, 0, sizeof *sd);
+		ak_loop_set_slot(l, AK_LOOP_NET, sd, side_drop);
+	}
+	return sd;
+}
 
 static void close_handle(int64_t h);
 
 static void group_gone(void *p) {
 	group *g = p;
-	ak_idmap_del(&groups, (int64_t)(uintptr_t)g->owner);
+	ak_idmap_del(&side()->groups, (int64_t)(uintptr_t)g->owner);
 	while (g->socks.len) {
 		msock *m = g->socks.data[g->socks.len - 1];
 		close_handle(m->handle);  // takes it out of g
@@ -1636,12 +1672,12 @@ static void group_watch(void *p) { ak_on_cleanup(group_gone, p); }
 
 static void group_add(ak_owner *o, msock *m) {
 	if (!o || ak_owner_disposed(o)) return;
-	group *g = ak_idmap_get(&groups, (int64_t)(uintptr_t)o);
+	group *g = ak_idmap_get(&side()->groups, (int64_t)(uintptr_t)o);
 	if (!g) {
 		g = ak_alloc(sizeof *g);
 		memset(g, 0, sizeof *g);
 		g->owner = o;
-		ak_idmap_put(&groups, (int64_t)(uintptr_t)o, g);
+		ak_idmap_put(&side()->groups, (int64_t)(uintptr_t)o, g);
 		ak_with_owner(o, group_watch, g);
 	}
 	m->g = g;
@@ -1667,12 +1703,12 @@ static msock *msock_new(int64_t handle, ak_sock fd, uint8_t kind, int family, ak
 	m->fd = fd;
 	m->kind = kind;
 	m->family = family;
-	ak_idmap_put(&msocks, handle, m);
+	ak_idmap_put(&side()->msocks, handle, m);
 	group_add(owner, m);
 	return m;
 }
 
-static msock *find(int64_t h) { return h > 0 ? ak_idmap_get(&msocks, h) : NULL; }
+static msock *find(int64_t h) { return h > 0 ? ak_idmap_get(&side()->msocks, h) : NULL; }
 
 static void srv_listener_closed(srv *s);
 
@@ -1684,7 +1720,7 @@ static void close_handle(int64_t h) {
 		if (h > 0) send_cmd(cmd_new(C_CLOSE, h));
 		return;
 	}
-	ak_idmap_del(&msocks, h);
+	ak_idmap_del(&side()->msocks, h);
 	group_remove(m);
 	// What waits behind the one the net thread has: closed. (That one
 	// comes back closed.)
@@ -1742,7 +1778,11 @@ static void op_cancel(ak_future *f) {
 static op *op_new(uint8_t kind, int64_t handle, int64_t timeout_ns) {
 	op *o = ak_alloc(sizeof *o);
 	memset(o, 0, sizeof *o);
-	o->id = ++next_op;
+	o->id = atomic_fetch_add(&next_op, 1) + 1;
+	// The loop its caller is on, which it's posted back to: a server's
+	// loop is held until it has come back.
+	o->loop = ak_loop_current();
+	if (!ak_loop_is_main(o->loop)) ak_loop_hold(o->loop);
 	o->kind = kind;
 	o->handle = handle;
 	o->got_fd = AK_BAD_SOCK;
@@ -1769,7 +1809,7 @@ static void dispatch(op *o) {
 	if (!send_cmd(c)) {
 		// No net thread: the op fails as it starts.
 		set_err(o, AK_NE_UNSUPPORTED, "no sockets here");
-		ak_post(op_done, o);
+		ak_loop_post(o->loop, op_done, o);
 	}
 }
 
@@ -1838,7 +1878,7 @@ static ak_future *start(op *o, ak_kind k) {
 	if (!send_cmd(c)) {
 		// No net thread: the op fails as it starts.
 		set_err(o, AK_NE_UNSUPPORTED, "no sockets here");
-		ak_post(op_done, o);
+		ak_loop_post(o->loop, op_done, o);
 	}
 	return f;
 }
@@ -1943,8 +1983,7 @@ struct srv {
 	AK_VEC(ak_future *) waiters;  // close's and wait's
 };
 
-static AK_VEC(srv *) srvs;
-static int64_t next_srv = 0;
+static _Atomic int64_t next_srv = 0;
 
 typedef struct {
 	srv *s;
@@ -1953,8 +1992,9 @@ typedef struct {
 } conn_task;
 
 static srv *find_srv(int64_t id) {
-	for (uint32_t i = 0; i < srvs.len; i++)
-		if (srvs.data[i]->id == id) return srvs.data[i];
+	side_t *sd = side();
+	for (uint32_t i = 0; i < sd->srvs.len; i++)
+		if (sd->srvs.data[i]->id == id) return sd->srvs.data[i];
 	return NULL;
 }
 
@@ -1972,9 +2012,10 @@ static void srv_check(srv *s) {
 	s->done = true;
 	if (s->timer) ak_timer_cancel(s->timer);
 	s->timer = 0;
-	for (uint32_t i = 0; i < srvs.len; i++) {
-		if (srvs.data[i] == s) {
-			srvs.data[i] = srvs.data[--srvs.len];
+	side_t *sd = side();
+	for (uint32_t i = 0; i < sd->srvs.len; i++) {
+		if (sd->srvs.data[i] == s) {
+			sd->srvs.data[i] = sd->srvs.data[--sd->srvs.len];
 			break;
 		}
 	}
@@ -2090,6 +2131,7 @@ typedef struct {
 	bool cancelled;
 	ak_dns_result r;
 	char *canon;
+	ak_loop *loop;  // the caller's, which the answer is posted to
 } lookup;
 
 static void lookup_post(void *p);
@@ -2176,7 +2218,7 @@ static void lookup_main(void *p) {
 		}
 		break;
 	}
-	ak_post(lookup_post, l);
+	ak_loop_post(l->loop, lookup_post, l);
 }
 
 static void lookup_post(void *p) {
@@ -2216,7 +2258,8 @@ static ak_val lookup_start(uint8_t kind, const ak_str *name, int type) {
 	f->held = 1;  // the lookup's reference, until it answers
 	f->cancel = lookup_cancel;
 	f->ctx = l;
-	ak_sched_hold();
+	l->loop = ak_loop_current();
+	ak_sched_hold();  // the caller's loop's, until lookup_post
 	if (!ak_thread_start(lookup_main, l)) lookup_main(l);
 	return (ak_val){.p = f};
 }
@@ -2249,7 +2292,7 @@ static ak_future *begin(op *o, const char *host, int port) {
 		ak_free(j->host);
 		ak_free(j);
 	} else if (j) {
-		ak_sched_hold();
+		ak_loop_hold(ak_loop_main());  // the net thread lets it go, with the addresses
 		if (!ak_thread_start(resolve_main, j)) resolve_main(j);
 	}
 	return f;
@@ -2592,14 +2635,14 @@ static ak_val serve_start_fn(ak_val *args, uint32_t n) {
 	if (!m || m->kind != K_LISTEN || m->server) return (ak_val){.i = 0};
 	srv *s = ak_alloc(sizeof *s);
 	memset(s, 0, sizeof *s);
-	s->id = ++next_srv;
+	s->id = atomic_fetch_add(&next_srv, 1) + 1;
 	s->listener = m->handle;
 	s->dispatch = ak_retain(args[1].p);
 	s->owner = ak_owner_new();
 	ak_owner_retain(s->owner);
 	ak_with_owner(s->owner, srv_watch, s);
 	m->server = s;
-	ak_vec_push(&srvs, s);
+	ak_vec_push(&side()->srvs, s);
 	srv_accept(s);
 	return (ak_val){.i = s->id};
 }

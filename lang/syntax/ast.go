@@ -408,6 +408,11 @@ type FuncDecl struct {
 	// function of its arguments alone, which reads and changes nothing
 	// else (rfcs/0018): what's made at build time may call it.
 	Pure Pos
+	// AnyThread: anythread platform fn f(…) -> T, a platform fn the core
+	// runs on whichever thread calls it (rfcs/0020): spawn's block, a
+	// worker and a server's handler with workers may call it. Without it
+	// (and without pure), a platform fn is the main thread's.
+	AnyThread Pos
 	// Extern: extern fn f(…) -> T, with no body: a C function of that
 	// name (RFC 0008, docs/c.md).
 	Extern Pos

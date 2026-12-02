@@ -140,6 +140,12 @@ const (
 	// 8-byte value (lang/cgen asks no array how it stores them). The VM
 	// doesn't read it.
 	FSized
+	// FMain: it reaches what's the main thread's (state, a store, a view,
+	// a file's var, a platform fn that isn't anythread), itself or
+	// through what it calls or a closure it makes (lang/check's
+	// MainOnly): a server's handler with workers that holds a closure of
+	// it is refused as serve starts (rfcs/0020).
+	FMain
 )
 
 // FuncDef is a function: its code and what the VM needs to run it.

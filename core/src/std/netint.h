@@ -25,8 +25,8 @@ typedef struct {
 	uint32_t idx;  // its address's
 } attempt;
 
-// An operation, made on the main thread, done on the net thread, posted
-// back. The fields after "Main's" are the main thread's alone.
+// An operation, made on a loop's thread (the main thread's), done on the
+// net thread, posted back. The fields after "Main's" are the loop's alone.
 typedef struct op {
 	struct op *next;  // in a socket's queue, or the net thread's waiting list
 	uint64_t id;
@@ -65,7 +65,9 @@ typedef struct op {
 	bool none;   // a read: the connection's end, nothing more
 	char from[64];
 	int from_port;
-	// Main's.
+	// Main's: the loop's that made it (the main thread's, or a server's
+	// loop's: rfcs/0020), which it's posted back to.
+	ak_loop *loop;
 	ak_future *fut;
 	ak_owner *owner;
 	bool cancelled;

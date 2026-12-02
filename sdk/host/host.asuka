@@ -14,32 +14,32 @@ pub platform async fn call(module: string, method: string, args: bytes) throws -
 pub platform fn send(module: string, method: string, args: bytes)
 
 /// An unsigned byte: n's low 8 bits.
-pub platform fn u8(n: int) -> bytes
+pub anythread platform fn u8(n: int) -> bytes
 /// 4 bytes of an int: n's low 32 bits, little-endian.
-pub platform fn u32(n: int) -> bytes
+pub anythread platform fn u32(n: int) -> bytes
 /// 8 bytes of an int, little-endian (a negative one in two's complement).
-pub platform fn u64(n: int) -> bytes
+pub anythread platform fn u64(n: int) -> bytes
 /// 8 bytes of a float: its IEEE 754 double, little-endian.
-pub platform fn f64(x: float) -> bytes
+pub anythread platform fn f64(x: float) -> bytes
 /// A string as a u32 length (in bytes) and its UTF-8.
-pub platform fn str(s: string) -> bytes
+pub anythread platform fn str(s: string) -> bytes
 
 /// Reads what the encodings write, at a byte offset; a value that runs
 /// past the end reads 0. This one: u8's byte.
-pub platform fn readU8(b: bytes, at: int) -> int
+pub anythread platform fn readU8(b: bytes, at: int) -> int
 /// Reads u32's 4 bytes at a byte offset, unsigned (past the end: 0).
-pub platform fn readU32(b: bytes, at: int) -> int
+pub anythread platform fn readU32(b: bytes, at: int) -> int
 /// Reads u64's 8 bytes at a byte offset (past the end: 0).
-pub platform fn readU64(b: bytes, at: int) -> int
+pub anythread platform fn readU64(b: bytes, at: int) -> int
 /// Reads f64's 8 bytes at a byte offset (past the end: 0).
-pub platform fn readF64(b: bytes, at: int) -> float
+pub anythread platform fn readF64(b: bytes, at: int) -> float
 
 /// The prelude's relaunch(), for a package that has a relaunch of its own
 /// (platform/update's, which reloads the page on the web).
 pub fn relaunchApp() { relaunch() }
 
 /// The string at a u32 length (past the end: "").
-pub platform fn readStr(b: bytes, at: int) -> string
+pub anythread platform fn readStr(b: bytes, at: int) -> string
 
 /// The process the app runs in: "share" (its own share sheet, an iOS
 /// share extension or Android's :share process: platform/sharesheet),

@@ -1199,7 +1199,7 @@ static void verify_main(void *p) {
 	bool told = b->notify != NULL;
 	if (told) b->notify(b->ctx);
 	ak_mutex_unlock(&b->mu);
-	if (!told) ak_sched_unhold();
+	if (!told) ak_loop_unhold(ak_loop_main());
 	box_release(b);
 	for (uint32_t i = 0; i < j->n; i++) ak_free(j->der[i]);
 	ak_free(j->der);
@@ -1232,7 +1232,9 @@ static int verify_system(ak_tls *t) {
 	}
 	t->box = b;
 	t->phase = PH_VERIFY;
-	ak_sched_hold();
+	// The main loop's hold (a test's loop waits for it), whichever thread
+	// does the handshake: the net thread, or a server's.
+	ak_loop_hold(ak_loop_main());
 	if (!ak_thread_start(verify_main, j)) verify_main(j);
 	return AK_TLS_WAIT;
 }

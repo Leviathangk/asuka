@@ -1,6 +1,7 @@
 # 0020: Servers on every core: `http.serve(workers:)`, handlers that run in parallel
 
-- **Status**: Draft
+- **Status**: Implemented (milestones 1, 3 and 4; stage 1, processes,
+  not: see Decisions)
 - **Created**: 2026-12-02
 - **Related**: bench/server (the measurements), DESIGN.md (Threads,
   platform/http's server), 0011 (workers), the `spawn-captures-state`
@@ -261,6 +262,97 @@ with bench/server's health scenario:
    name the handler.
 5. Stage 2's loops and `spawn`'s workers: share the threads (fewer
    threads, a busy loop slows a spawn), or keep them apart?
+
+## Decisions
+
+1. **Straight to stage 2; no fork.** A fork copies one thread, and the
+   core has others it would have to stop and restart around it (the
+   timer thread, spawn's pool, another server's I/O thread, platform/net's),
+   with their locks; a child would start with its parent's random
+   generator (ChaCha20, seeded once) and draw the same numbers until
+   reseeded; Apple's libdispatch and GLib's worker threads aren't
+   fork-safe, and a program host had loaded GLib at its start; Windows
+   has none. Stage 2 needs none of it, and one loop a thread does what
+   two copies of two threads did (below).
+2. **`workers` wherever a server can listen**, phones too: nothing in
+   the language is per target, and a phone's app that doesn't need it
+   leaves it at 1.
+3. **A `platform fn` is the main thread's unless it says `anythread`**
+   (the standard library's and the platform SDK's that the core
+   implements: platform/http's, sqlite's, fs's, os's, the clock's,
+   crypto's, command's, net's...). `pure` ones are any thread's too.
+   A package's own (Swift, Kotlin, C) stay the main thread's.
+4. **`spawn-captures-state`**, its text saying the handler's case: it's
+   one rule.
+5. **Loops and spawn's pool apart.** A handler's `spawn` runs on the
+   pool every loop shares, its result posted back to the loop that
+   spawned; a worker's calls likewise answer on their caller's loop.
+6. **A platform object on a loop**: its methods run on the main thread
+   (a sync call waits there for its answer, an async one's comes back to
+   the loop), so a handler may use a database or a keychain a platform
+   interface opens. A method that takes a callback isn't allowed there
+   (the checker's, and the core refuses one at run time): the callback
+   would run on the main thread.
+7. **The shared values are never freed.** They're immortal, and the main
+   thread may still hold them (uncounted now), so nothing can tell when
+   the last use ends: the server keeps its dispatch closures (and what
+   they hold) for the program's life, where a leak checker sees them. A
+   program serves once; one that serves again and again with new
+   closures keeps each one's.
+
+## What was built
+
+- **The checker** (lang/check/threads.go): a handler given to `serve`
+  with `workers` (any value but a literal 1), and what it calls, through
+  route closures and local functions, checked as `spawn`'s block:
+  state, stores, a file's `var`, a `var` something changes, a platform
+  fn that isn't `anythread` or `pure`, a platform method that takes a
+  callback. The compiler flags the functions that use the main thread's
+  (`FMain`, lang/ir), which the core reads at run time.
+- **`os.cores()`**: the CPUs the process may run on: its affinity on
+  Linux (sched_getaffinity: taskset, a container's cpuset) and Windows
+  (GetProcessAffinityMask), Apple's `hw.activecpu`, else the online
+  ones; 1 on the web.
+- **Loops** (core/src/rt/sched.c, `ak_loop`): the ready ring, the posted
+  queue, timers and holds a loop's, `cur` thread-local (the main
+  thread's loop by default, so threads that run no loop post to the main
+  thread as before); `ak_loop_post` to a given loop. The signal graph
+  per loop (`ak_sig` thread-local). spawn, workers, platform/net's and
+  command's operations, sqlite's queries, timers and native calls'
+  answers go back to the loop that asked; net's and command's tables are
+  per loop.
+- **The server** (core/src/std/httpserver.c): the group on the main
+  thread, a loop a thread, each its own listener (Linux:
+  `SO_REUSEPORT`), its I/O and handlers on that thread; `ak_share`
+  checks and freezes the dispatch closure (rt/obj.c).
+- **One loop, faster**: the I/O thread's posts batched per turn, the
+  main thread's commands waking it only when its queue was empty; epoll
+  and kqueue (sock.c's poller, poll() elsewhere), a connection's
+  interest changed only when it changes and timeouts swept when due; a
+  Linux program on the core's own loop until a package loads GLib.
+
+### Measured
+
+bench/server, the same machine and settings as above (four cores, the
+load generator on the other four, 64 connections), each cell one run of
+3 s after 1 s of warm-up:
+
+| scenario | before | workers 1 | workers 2 | workers 4 |
+|---|---:|---:|---:|---:|
+| mix | 127k | 130k | 166k | 301k |
+| user | 193k | 203k | 272k | 517k |
+| list | 70k | 70k | 107k | 203k |
+| create | 184k | 194k | 257k | 477k |
+| page | 92k | 91k | 142k | 256k |
+| health | 194k | 203k | 305k | 576k |
+
+With 4 workers the mix used 3.27 cores at 10.9 µs a request (one loop:
+1.66 at 12.8): what the handoff between two threads cost is gone too.
+Health's 576k is above Zig's 551k (bench/server/README.md's median of three 5 s runs: 560k, level with it; the mix 300k). Peak RSS: 15 MB with one loop, 23 MB
+with four. Two workers fill two cores, not four: each loop is one
+thread. With 512 connections on one loop, epoll answered 200k a second
+at a p99 of 4.3 ms, poll() 194k at 5.0 ms; with four loops 589k. The
+core's own loop instead of GLib's: the same throughput, 3 MB less.
 
 ## Milestones
 

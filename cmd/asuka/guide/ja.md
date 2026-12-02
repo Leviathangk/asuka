@@ -2542,7 +2542,7 @@ bench "fib 20" {
 - reserved-name: 言語自身が使っている名前. 別の名前にします。
 - return-value: 関数が返さない値を持つ `return`、または値が必要なのに値のない `return`. 値を外すか、結果の型（`-> T`）を宣言してすべての場所で値を返します。
 - row-without-key: 変わるデータをたどる、`key` のないビューの `for`. 項目を識別するものを書きます（`for t in todos key t.id`）。
-- spawn-captures-state: 状態や値でないものを読み書きする `spawn`. 先に状態を `let` に読み込んでから渡し、`spawn` が返したものを代入します。
+- spawn-captures-state: 状態や値でないものを読み書きする `spawn` や、workers 付きサーバーのハンドラー. 先に状態を `let` に読み込んでから渡し、`spawn` が返したものを代入します。
 - special-method: 言語が呼ぶメソッド（equals、hash、description、toJSON、fromJSON）が、言語の呼べないシグネチャーになっている. メッセージが示すシグネチャーにするか、その用途でなければ別の名前にします。
 - statement-in-view: コンポーネントのビューのあいだにある文. 文はハンドラー（`on press { … }`）、fn、タスク、エフェクトに書きます。
 - syntax-error: パーサーがここで別のものを期待している. メッセージの「expected …, found …」を読み、期待されているものを書くか、指摘された位置で開いているものを閉じます。

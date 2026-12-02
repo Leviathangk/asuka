@@ -1103,35 +1103,35 @@ async fn records(name: string, type: int) throws -> [string] {
 
 // ---- What net.c does ----
 
-platform fn available() -> bool
-platform fn ipParse(text: string) -> bytes?
-platform fn ipText(octets: bytes) -> string
-platform async fn tcpConnect(host: string, port: int, timeoutNs: int, noDelay: bool, keepAliveNs: int) throws -> int
-platform async fn tcpListen(host: string, port: int, tls: int) throws -> int
-platform async fn tcpAccept(listener: int, timeoutNs: int) throws -> int
-platform fn addresses(h: int) -> [string]
-platform async fn tcpRead(h: int, mode: int, n: int, delimiter: bytes, timeoutNs: int) throws -> bytes?
-platform async fn tcpWrite(h: int, data: bytes, timeoutNs: int) throws
-platform fn tcpCloseWrite(h: int)
-platform fn sockClose(h: int)
-platform fn setOption(h: int, option: int, value: int) throws
-platform async fn udpOpen(host: string, port: int, reuse: bool) throws -> int
-platform fn udpConnect(h: int, ip: string, port: int) throws
-platform async fn udpSend(h: int, data: bytes, ip: string, port: int, timeoutNs: int) throws
-platform async fn udpReceive(h: int, timeoutNs: int) throws -> [bytes]
-platform fn udpGroup(h: int, group: string, join: bool) throws
-platform async fn lookupHost(host: string) throws -> [string]
-platform async fn lookupAddr(ip: string) throws -> [string]
-platform async fn lookupRecords(name: string, type: int) throws -> [string]
-platform async fn lookupCanonical(host: string) throws -> string
-platform fn serveStart(listener: int, dispatch: async fn(int)) -> int
-platform async fn serveClose(server: int, graceNs: int)
-platform async fn serveWait(server: int)
+anythread platform fn available() -> bool
+anythread platform fn ipParse(text: string) -> bytes?
+anythread platform fn ipText(octets: bytes) -> string
+anythread platform async fn tcpConnect(host: string, port: int, timeoutNs: int, noDelay: bool, keepAliveNs: int) throws -> int
+anythread platform async fn tcpListen(host: string, port: int, tls: int) throws -> int
+anythread platform async fn tcpAccept(listener: int, timeoutNs: int) throws -> int
+anythread platform fn addresses(h: int) -> [string]
+anythread platform async fn tcpRead(h: int, mode: int, n: int, delimiter: bytes, timeoutNs: int) throws -> bytes?
+anythread platform async fn tcpWrite(h: int, data: bytes, timeoutNs: int) throws
+anythread platform fn tcpCloseWrite(h: int)
+anythread platform fn sockClose(h: int)
+anythread platform fn setOption(h: int, option: int, value: int) throws
+anythread platform async fn udpOpen(host: string, port: int, reuse: bool) throws -> int
+anythread platform fn udpConnect(h: int, ip: string, port: int) throws
+anythread platform async fn udpSend(h: int, data: bytes, ip: string, port: int, timeoutNs: int) throws
+anythread platform async fn udpReceive(h: int, timeoutNs: int) throws -> [bytes]
+anythread platform fn udpGroup(h: int, group: string, join: bool) throws
+anythread platform async fn lookupHost(host: string) throws -> [string]
+anythread platform async fn lookupAddr(ip: string) throws -> [string]
+anythread platform async fn lookupRecords(name: string, type: int) throws -> [string]
+anythread platform async fn lookupCanonical(host: string) throws -> string
+anythread platform fn serveStart(listener: int, dispatch: async fn(int)) -> int
+anythread platform async fn serveClose(server: int, graceNs: int)
+anythread platform async fn serveWait(server: int)
 
 // ---- What tls.c does: TLS, a table of its own (an app without TLS
 // doesn't link it, or Mbed TLS under it) ----
 
-platform(tls) fn clientConfig(ca: string, certificate: string, key: string, alpn: [string], minVersion: int, maxVersion: int, insecure: bool, sessionCache: int) throws -> int
-platform(tls) fn serverConfig(pairs: [string], alpn: [string], clientCA: string, requireClient: bool, minVersion: int, maxVersion: int, tickets: bool) throws -> int
-platform(tls) async fn upgrade(h: int, config: int, serverName: string, server: bool, timeoutNs: int) throws -> [bytes]
-platform(tls) async fn awaitHandshake(h: int, timeoutNs: int) throws -> [bytes]
+anythread platform(tls) fn clientConfig(ca: string, certificate: string, key: string, alpn: [string], minVersion: int, maxVersion: int, insecure: bool, sessionCache: int) throws -> int
+anythread platform(tls) fn serverConfig(pairs: [string], alpn: [string], clientCA: string, requireClient: bool, minVersion: int, maxVersion: int, tickets: bool) throws -> int
+anythread platform(tls) async fn upgrade(h: int, config: int, serverName: string, server: bool, timeoutNs: int) throws -> [bytes]
+anythread platform(tls) async fn awaitHandshake(h: int, timeoutNs: int) throws -> [bytes]

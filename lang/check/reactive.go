@@ -108,15 +108,20 @@ func (c *Checker) finalize() {
 	c.checkCleanupReads()
 	c.checkKeys()
 	touches := c.touchesState(ctxs)
+	main := c.mainThreadOnly(ctxs)
 	for _, s := range c.spawns {
 		for _, f := range append(s.calls, s.peekCalls...) {
 			if f.Ctx != nil && touches[f.Ctx] {
 				c.errorf(s.Node, diag.SpawnCapturesState, "spawn calls %s, which reads state: spawn runs on another thread; read the state first and pass its value", f.name)
 			} else if f.Ctx != nil && vars[f.Ctx] != nil {
 				c.errorf(s.Node, diag.SpawnCapturesState, "spawn calls %s, which uses %s, a file's var: the main thread's, and spawn runs on another thread; read it first and pass its value", f.name, vars[f.Ctx].name)
+			} else if p, ok := main[f.Ctx]; ok && f.Ctx != nil && p.use.native {
+				c.errorf(s.Node, diag.SpawnCapturesState, "spawn calls %s: spawn runs on another thread; call it outside spawn, with what spawn returns", c.nativeChain(f, p))
 			}
 		}
 	}
+	c.workerNatives(main)
+	c.checkLoopCalls(main)
 }
 
 // touchesVars is which contexts use a file's var (VarGlobal), themselves,

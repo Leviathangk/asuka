@@ -63,7 +63,7 @@ fn code(level: Level) -> int = match level {
   .error => 3
 }
 
-platform fn write(level: int, message: string, bound: [string: string], fields: [string: string])
+anythread platform fn write(level: int, message: string, bound: [string: string], fields: [string: string])
 
 // line writes a line at level, when it's on: each field as its JSON
 // (a string's quoted), which the runtime writes as JSON's or as text.
@@ -84,9 +84,9 @@ fn texts(fields: [string: json.Value]) -> [string: string] {
 
 // The bound fields of the package's own lines: none, made once.
 let unbound: [string: json.Value] = [:]
-platform fn isEnabled(level: int) -> bool
-platform fn setLeast(level: int)
-platform fn setOutput(format: int, time: bool)
+anythread platform fn isEnabled(level: int) -> bool
+anythread platform fn setLeast(level: int)
+anythread platform fn setOutput(format: int, time: bool)
 
 /// Writes lines that carry fields: those it was made with, before each
 /// line's own (a line's field of the same name replaces its).

@@ -141,6 +141,7 @@
   "mut"
   "platform"
   "pure platform"
+  "anythread platform"
   "on"
   "preview"
   "prop"

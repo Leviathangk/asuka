@@ -103,6 +103,9 @@ struct ak_func {
 // and the frame moves it back there as it ends, returned or thrown.
 #define AK_F_MUT 4
 // (bytecode.FSized, 8, is lang/cgen's: the VM doesn't read it.)
+// AK_F_MAIN: it reaches what's the main thread's (bytecode.FMain): a
+// server's handler with workers that holds a closure of it is refused.
+#define AK_F_MAIN 16
 
 typedef struct {
 	ak_str *name;
@@ -158,7 +161,8 @@ struct ak_module {
 	uint32_t ntests;
 	struct { ak_str **data; uint32_t len, cap; } names;  // what shapes' names point into
 	// How native calls find the module's types (native_lib.c): kept as
-	// long as the module, for callbacks that outlive their call.
+	// long as the module, for callbacks that outlive their call; set as
+	// it's made (a server's loops call from several threads).
 	ak_json_types native_types;
 	ak_frozen frozen;  // the constants its init froze (rt.freeze), freed with it
 #if AK_VM_DEBUGGER
@@ -435,5 +439,8 @@ void ak_vm_task_done(ak_task *t, void *err);
 // by someone who hasn't looked for its outcome: if they drop it without
 // looking, its error goes to the catcher of the task's owner then.
 void ak_vm_task_report_unseen(ak_task *t, ak_future *f);
+
+// ak_native_types_init sets m's native_types (native_lib.c).
+void ak_native_types_init(ak_module *m);
 
 #endif

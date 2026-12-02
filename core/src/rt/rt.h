@@ -1036,6 +1036,19 @@ ak_val ak_deep_copy(ak_val v, ak_kind k);
 typedef AK_VEC(ak_obj *) ak_frozen;
 void ak_freeze(ak_val v, ak_kind k, ak_frozen *made);
 void ak_frozen_free(ak_frozen *made);
+// ak_share makes v shared by a server's loops (rfcs/0020): every loop
+// reads it at once, so it's frozen (never counted again, copied on
+// write) through the closures it holds too, their captures with them.
+// What only one thread may hold isn't: state (a cell, a memo, an
+// accessor), a store, a view, a task, a var closures change (its box),
+// a runtime object other than a worker's handle, or a closure
+// closure_ok refuses (one that reaches
+// the main thread's). false, nothing frozen, with why (a sentence's
+// end, "a store"): what it holds that can't be.
+bool ak_share(ak_val v, ak_kind k, bool (*closure_ok)(const ak_closure *c, char *why, size_t n), char *why, size_t n);
+// ak_shareable_opaque reports a runtime object any thread may use: a
+// worker's handle (its queue is locked).
+bool ak_shareable_opaque(const ak_opaque *o);
 // A constant made on first use, which threads (spawn's workers) may ask
 // for at once: ak_constant_get is what *slot holds (NULL: not made yet);
 // ak_constant_put freezes v, just made, and puts it in *slot unless

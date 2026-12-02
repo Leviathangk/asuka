@@ -1059,6 +1059,111 @@ void ak_freeze(ak_val v, ak_kind k, ak_frozen *made) {
 	walk_done(&w);
 }
 
+// ---- Shared by a server's loops ----
+
+// A set of the objects a walk has seen (a closure's captures may be
+// another's too): open addressing on their addresses.
+typedef struct {
+	const void **keys;
+	uint32_t cap, len;
+} pset;
+
+static uint32_t pset_hash(const void *p, uint32_t cap) {
+	uint64_t h = (uint64_t)(uintptr_t)p * UINT64_C(0x9e3779b97f4a7c15);
+	return (uint32_t)(h >> 32) & (cap - 1);
+}
+
+// pset_add adds p: false when it was there.
+static bool pset_add(pset *s, const void *p) {
+	if (2 * (s->len + 1) > s->cap) {
+		uint32_t cap = s->cap ? 2 * s->cap : 64;
+		const void **keys = ak_alloc(sizeof *keys * cap);
+		memset(keys, 0, sizeof *keys * cap);
+		for (uint32_t i = 0; i < s->cap; i++) {
+			if (!s->keys[i]) continue;
+			uint32_t j = pset_hash(s->keys[i], cap);
+			while (keys[j]) j = (j + 1) & (cap - 1);
+			keys[j] = s->keys[i];
+		}
+		ak_free(s->keys);
+		s->keys = keys;
+		s->cap = cap;
+	}
+	uint32_t j = pset_hash(p, s->cap);
+	while (s->keys[j]) {
+		if (s->keys[j] == p) return false;
+		j = (j + 1) & (s->cap - 1);
+	}
+	s->keys[j] = p;
+	s->len++;
+	return true;
+}
+
+bool ak_share(ak_val v, ak_kind k, bool (*closure_ok)(const ak_closure *c, char *why, size_t n), char *why, size_t n) {
+	if (k != AK_K_REF || !v.p) return true;
+	AK_VEC(ak_obj *) todo = {0}, closures = {0};
+	pset seen = {0};
+	bool ok = true;
+	ak_vec_push(&todo, (ak_obj *)v.p);
+	while (ok && todo.len) {
+		ak_obj *o = todo.data[--todo.len];
+		// An immortal's a constant (or shared already): what it holds is
+		// too.
+		if (o->rc == AK_RC_IMMORTAL || !pset_add(&seen, o)) continue;
+		const char *bad = NULL;
+		switch ((ak_tag)o->tag) {
+		case AK_TAG_CELL:
+		case AK_TAG_MEMO:
+		case AK_TAG_ACC: bad = "state"; break;
+		case AK_TAG_STORE: bad = "a store"; break;
+		case AK_TAG_VIEW: bad = "a view"; break;
+		case AK_TAG_TASK: bad = "a task"; break;
+		case AK_TAG_BOX:
+			// A var closures change (VBOX's): one variable they'd all write.
+			if (o->flags == 1) bad = "a var it changes";
+			break;
+		case AK_TAG_OPAQUE:
+			if (!ak_shareable_opaque((const ak_opaque *)o)) bad = "a runtime object (a stream, a sequence, an extern's)";
+			break;
+		case AK_TAG_CLOSURE:
+			if (!closure_ok((const ak_closure *)o, why, n)) {
+				ok = false;
+				continue;
+			}
+			ak_vec_push(&closures, o);
+			break;
+		default:
+			break;
+		}
+		if (bad) {
+			snprintf(why, n, "%s", bad);
+			ok = false;
+			continue;
+		}
+		walk_frame f;
+		uint32_t end = frame_at(&f, o);
+		for (uint32_t i = 0; f.x && i < end; i++) {
+			if (skip(&f, i) || !f.x[i].p) continue;
+			ak_vec_push(&todo, (ak_obj *)f.x[i].p);
+		}
+	}
+	if (ok) {
+		// The values, through what they hold, then each closure's
+		// captures (a freeze doesn't go into a closure).
+		ak_freeze(v, k, NULL);
+		for (uint32_t i = 0; i < closures.len; i++) {
+			ak_closure *c = (ak_closure *)closures.data[i];
+			ak_make_immortal(c);
+			for (uint16_t j = 0; c->capkinds && j < c->ncap; j++)
+				if (c->capkinds[j] == AK_K_REF) ak_freeze(c->caps[j], AK_K_REF, NULL);
+		}
+	}
+	ak_vec_free(&todo);
+	ak_vec_free(&closures);
+	ak_free(seen.keys);
+	return ok;
+}
+
 void ak_frozen_free(ak_frozen *made) {
 	// First what they hold that wasn't frozen with them: a closure's
 	// captures (freezing leaves them as they are), a runtime object's own

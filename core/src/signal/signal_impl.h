@@ -129,7 +129,8 @@ typedef struct ak_graph {
 	uint64_t ran;       // effects ever run (ak_signal_ran)
 } ak_graph;
 
-extern ak_graph *ak_sig;
+extern AK_TLS ak_graph *ak_sig;
+void ak_signal_bind_graph_thread(ak_graph *n);
 
 static inline void *ak_sig_err_retain(void *err) {
 	if (err && ak_sig->err_retain) ak_sig->err_retain(err);

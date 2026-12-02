@@ -239,17 +239,17 @@ fn compressFailure(limit: int) -> Error {
   }
 }
 
-platform(archive) fn scanFile(path: string) -> [string]?
-platform(archive) fn scanInfo() -> [int]
-platform(archive) fn entryFile(path: string, name: string, limit: int) -> bytes?
-platform(archive) fn extractFile(path: string, dir: string, limit: int) -> bool
-platform(archive) fn createFile(path: string, format: int, level: int, names: [string], targets: [string], sources: [string], info: [int]) -> bool
-platform(archive) fn failed() -> bool
-platform(archive) fn archiveFailureKind() -> int
-platform(archive) fn archiveFailureReason() -> string
-platform(archive) fn archiveFailurePath() -> string
-platform(compress) fn deflateFile(from: string, to: string, format: int, level: int) -> bool
-platform(compress) fn inflateFile(from: string, to: string, format: int, limit: int) -> bool
-platform(compress) fn compressFailureKind() -> int
-platform(compress) fn compressFailureReason() -> string
-platform(compress) fn compressFailurePath() -> string
+anythread platform(archive) fn scanFile(path: string) -> [string]?
+anythread platform(archive) fn scanInfo() -> [int]
+anythread platform(archive) fn entryFile(path: string, name: string, limit: int) -> bytes?
+anythread platform(archive) fn extractFile(path: string, dir: string, limit: int) -> bool
+anythread platform(archive) fn createFile(path: string, format: int, level: int, names: [string], targets: [string], sources: [string], info: [int]) -> bool
+anythread platform(archive) fn failed() -> bool
+anythread platform(archive) fn archiveFailureKind() -> int
+anythread platform(archive) fn archiveFailureReason() -> string
+anythread platform(archive) fn archiveFailurePath() -> string
+anythread platform(compress) fn deflateFile(from: string, to: string, format: int, level: int) -> bool
+anythread platform(compress) fn inflateFile(from: string, to: string, format: int, limit: int) -> bool
+anythread platform(compress) fn compressFailureKind() -> int
+anythread platform(compress) fn compressFailureReason() -> string
+anythread platform(compress) fn compressFailurePath() -> string

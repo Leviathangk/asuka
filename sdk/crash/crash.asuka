@@ -140,13 +140,14 @@ platform interface Reporter {
 let reporter = try? Reporter()
 
 // The core's record (phones, the web): its builtins.
-platform fn coreStarted() -> bool
-platform fn coreBreadcrumb(message: string)
-platform fn coreSet(key: string, value: string)
-platform fn coreRecord(message: string)
-platform fn coreReports() throws -> string
-platform fn coreDelete(id: string)
-platform fn coreVersion() -> int
+anythread platform fn coreStarted() -> bool
+anythread platform fn coreBreadcrumb(message: string)
+anythread platform fn coreSet(key: string, value: string)
+anythread platform fn coreRecord(message: string)
+anythread platform fn coreReports() throws -> string
+anythread platform fn coreDelete(id: string)
+anythread platform fn coreVersion() -> int
+// The main thread's: what waits for a change is woken there.
 platform async fn coreChanged(version: int) -> int
 
 /// Adds message to what reports say the app last did, with the time.

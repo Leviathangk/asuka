@@ -70,13 +70,13 @@ pub struct Entry {
 /// Linux. On Apple TV it's in the app's caches, the only place tvOS lets
 /// an app write, which tvOS may clear while the app isn't running. It
 /// may not exist yet: mkdirAll makes it.
-pub platform fn appDir() -> string
+pub anythread platform fn appDir() -> string
 
 /// Where the app keeps its settings, kept across launches: on Windows
 /// AppData\Roaming\<the app>, which follows the user to other computers;
 /// on Linux ~/.config/<the app> (XDG_CONFIG_HOME); elsewhere appDir. It
 /// may not exist yet: mkdirAll makes it.
-pub platform fn configDir() -> string
+pub anythread platform fn configDir() -> string
 
 /// Where the app keeps what it can make again (downloaded images, a
 /// computed index): not backed up, and the system or the user may empty
@@ -86,26 +86,26 @@ pub platform fn configDir() -> string
 /// web, kept across visits. It may not exist yet: mkdirAll makes it.
 ///
 ///   let file = fs.join([fs.cacheDir(), "avatars", "{user.id}.png"])
-pub platform fn cacheDir() -> string
+pub anythread platform fn cacheDir() -> string
 
 /// Where the app writes its logs: Library/Logs/<the app> on macOS, where
 /// Console shows them; Library/Logs on iOS; a logs folder in the app's
 /// directory on Android and the web; AppData\Local\<the app>\Logs on
 /// Windows; ~/.local/state/<the app> on Linux (XDG_STATE_HOME). It may
 /// not exist yet: mkdirAll makes it.
-pub platform fn logDir() -> string
+pub anythread platform fn logDir() -> string
 
 /// The user's home directory: HOME on macOS and Linux, USERPROFILE on
 /// Windows (else the system's record of the user). An app on a phone or
 /// the web has no user's home to see: there it's appDir. In a test,
 /// os.fake's env: HOME (USERPROFILE) is the home.
-pub platform fn home() -> string
+pub anythread platform fn home() -> string
 
 /// The directory for temporary files: TMPDIR on macOS and Linux (else
 /// /tmp), GetTempPath's on Windows (TMP, TEMP), the app's own temporary
 /// directory on a phone, the page's /tmp on the web. What's put there may
 /// go when the system needs the room.
-pub platform fn tempDir() -> string
+pub anythread platform fn tempDir() -> string
 
 /// The bytes of one of the app's assets (its project's assets/ folder),
 /// by its name there ("data/cities.json"), as the platform keeps them: in
@@ -134,24 +134,24 @@ pub fn abs(path: string) throws -> string {
 
 /// The parts joined by the separator, cleaned; empty parts are left
 /// out: join([dir, "notes", "a.md"]).
-pub platform fn join(parts: [string]) -> string
+pub anythread platform fn join(parts: [string]) -> string
 
 /// path's shortest form: one separator between names, no "." names,
 /// ".." folded into the name before it, "." for an empty path.
-pub platform fn clean(path: string) -> string
+pub anythread platform fn clean(path: string) -> string
 
 /// All but path's last name: dir("/a/b/c.md") is "/a/b".
-pub platform fn dir(path: string) -> string
+pub anythread platform fn dir(path: string) -> string
 
 /// path's last name: base("/a/b/c.md") is "c.md".
-pub platform fn base(path: string) -> string
+pub anythread platform fn base(path: string) -> string
 
 /// The last name's extension, from its last ".": ext("c.tar.gz") is
 /// ".gz"; "" when it has none.
-pub platform fn ext(path: string) -> string
+pub anythread platform fn ext(path: string) -> string
 
 /// Whether something is at path.
-pub platform fn exists(path: string) -> bool
+pub anythread platform fn exists(path: string) -> bool
 
 /// What's in the directory at path, sorted by name.
 pub fn readDir(path: string) throws -> [Entry] {
@@ -581,21 +581,21 @@ fn closeQuietly(id: int) {
   fileClose(id)
 }
 
-platform fn fileOpen(path: string, mode: int) -> int
-platform fn fileLineReady(id: int) -> bool
-platform fn fileReadLine(id: int) -> string?
-platform fn fileTakeLine(id: int) -> string?
-platform fn fileSendLines(id: int, send: fn(string)) -> int
-platform fn fileFillLine(id: int) -> bool
-platform fn fileReadReady(id: int) -> bool
-platform fn fileRead(id: int, count: int) -> bytes?
-platform fn fileReadAll(id: int) -> bytes?
-platform fn fileBuffer(id: int, data: bytes) -> bool
-platform fn fileFlush(id: int) -> bool
-platform fn fileSeek(id: int, offset: int, whence: int) -> int
-platform fn fileSize(id: int) -> int
-platform fn fileClose(id: int) -> bool
-platform fn fileFailed(id: int) -> bool
+anythread platform fn fileOpen(path: string, mode: int) -> int
+anythread platform fn fileLineReady(id: int) -> bool
+anythread platform fn fileReadLine(id: int) -> string?
+anythread platform fn fileTakeLine(id: int) -> string?
+anythread platform fn fileSendLines(id: int, send: fn(string)) -> int
+anythread platform fn fileFillLine(id: int) -> bool
+anythread platform fn fileReadReady(id: int) -> bool
+anythread platform fn fileRead(id: int, count: int) -> bytes?
+anythread platform fn fileReadAll(id: int) -> bytes?
+anythread platform fn fileBuffer(id: int, data: bytes) -> bool
+anythread platform fn fileFlush(id: int) -> bool
+anythread platform fn fileSeek(id: int, offset: int, whence: int) -> int
+anythread platform fn fileSize(id: int) -> int
+anythread platform fn fileClose(id: int) -> bool
+anythread platform fn fileFailed(id: int) -> bool
 
 // ---------------------------------------------------------------------
 // Patterns, permissions, links
@@ -610,7 +610,7 @@ platform fn fileFailed(id: int) -> bool
 ///
 /// (A pattern with braces is a raw string, r"…", where { isn't an
 /// interpolation.)
-pub platform fn matches(pattern: string, path: string) -> bool
+pub anythread platform fn matches(pattern: string, path: string) -> bool
 
 /// The paths that match pattern (as matches reads it), sorted: the tree
 /// under the pattern's part without wildcards is walked, so a pattern that
@@ -672,9 +672,9 @@ pub fn readLink(path: string) throws -> string {
   throw failure(path)
 }
 
-platform fn chmodPath(path: string, mode: int) -> bool
-platform fn symlinkPath(target: string, path: string) -> bool
-platform fn readLinkPath(path: string) -> string?
+anythread platform fn chmodPath(path: string, mode: int) -> bool
+anythread platform fn symlinkPath(target: string, path: string) -> bool
+anythread platform fn readLinkPath(path: string) -> string?
 
 // failure is the error of the last call that failed on this thread.
 fn failure(path: string) -> FsError = match failureKind() {
@@ -687,18 +687,18 @@ fn failure(path: string) -> FsError = match failureKind() {
   _ => .failed(path: path, reason: failureReason())
 }
 
-platform fn listNames(path: string) -> [string]?
-platform fn statInfo(path: string) -> [int]?
-platform fn walkInfo(path: string) -> [int]?
-platform fn absolute(path: string) -> string?
-platform fn readFile(path: string) -> bytes?
-platform fn readFileText(path: string) -> string?
-platform fn writeFile(path: string, data: bytes, append: bool) -> bool
-platform fn writeFileText(path: string, text: string, append: bool) -> bool
-platform fn copyFile(from: string, to: string) -> bool
-platform fn moveFile(from: string, to: string) -> bool
-platform fn makeDirs(path: string) -> bool
-platform fn removeOne(path: string) -> bool
-platform fn removeTree(path: string) -> bool
-platform fn failureKind() -> int
-platform fn failureReason() -> string
+anythread platform fn listNames(path: string) -> [string]?
+anythread platform fn statInfo(path: string) -> [int]?
+anythread platform fn walkInfo(path: string) -> [int]?
+anythread platform fn absolute(path: string) -> string?
+anythread platform fn readFile(path: string) -> bytes?
+anythread platform fn readFileText(path: string) -> string?
+anythread platform fn writeFile(path: string, data: bytes, append: bool) -> bool
+anythread platform fn writeFileText(path: string, text: string, append: bool) -> bool
+anythread platform fn copyFile(from: string, to: string) -> bool
+anythread platform fn moveFile(from: string, to: string) -> bool
+anythread platform fn makeDirs(path: string) -> bool
+anythread platform fn removeOne(path: string) -> bool
+anythread platform fn removeTree(path: string) -> bool
+anythread platform fn failureKind() -> int
+anythread platform fn failureReason() -> string

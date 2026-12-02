@@ -2028,7 +2028,11 @@ links only when its app calls one of the table's builtins, for what costs
 more than the rest of its package: std/crypto's `crypto_pk.verifySignature`). Its
 function's body is CALLB of that builtin with the parameters (AWAIT of
 the future it returns when it's `async`), so it's called, passed and
-compiled as any function. A generic one (`platform fn rows<T>(a: bytes) ->
+compiled as any function. `anythread platform fn` is one the core runs
+on whichever thread calls it (rfcs/0020): spawn's block, a worker's
+fns and a server's handler with workers may call it, and one without
+it (and without `pure`) is the main thread's, which the checker keeps
+them from (lang/check/threads.go); the lowering is the same. A generic one (`platform fn rows<T>(a: bytes) ->
 [T]`) passes, after the parameters, each type argument's descriptor
 (rt/json.h's; `-` for a type JSON can't say), as a string constant of
 its instantiation; std/flag's `spec<T>()` gets, instead, what

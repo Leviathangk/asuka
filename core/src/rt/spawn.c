@@ -1,7 +1,8 @@
 // spawn: a closure run on a worker thread. Its captures are copied in
 // (values only: the checker keeps state, stores and views out), its
-// result or error is copied back, and the main thread resolves the
-// future. A cancelled spawn runs to its end; its result is dropped.
+// result or error is copied back, and the loop that spawned it (the main
+// thread's, or a server's loop's: rfcs/0020) resolves the future. A
+// cancelled spawn runs to its end; its result is dropped.
 //
 // Where the core has no threads (the web), a host may run the work
 // elsewhere (ak_spawn_elsewhere: the page's Web Workers, abi/web.c);
@@ -17,7 +18,8 @@ typedef struct job {
 	// is freed only on the main thread and only once that result is
 	// delivered (and, if nobody waits for it, gone).
 	ak_closure *c;
-	ak_future *fut;  // retained; touched on the main thread only
+	ak_future *fut;  // retained; touched on loop's thread only
+	ak_loop *loop;   // the spawner's, which the result is delivered to
 	ak_kind kind;
 	ak_val result;
 	void *err;
@@ -70,7 +72,7 @@ static void worker(void *arg) {
 			j->result = ak_deep_copy(v, j->kind);
 			ak_release_val(v, j->kind);
 		}
-		ak_post(deliver, j);
+		ak_loop_post(j->loop, deliver, j);
 	}
 }
 
@@ -99,6 +101,7 @@ static ak_val spawn_fn(ak_val *args, uint32_t nargs) {
 	job *j = ak_alloc(sizeof *j);
 	j->c = ak_closure_deep_copy(c);
 	j->fut = ak_retain(f);
+	j->loop = ak_loop_current();
 	j->kind = k;
 	ak_mutex_lock(&mu);
 	if (!workers) ak_cond_init(&cond);

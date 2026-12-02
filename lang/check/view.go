@@ -563,6 +563,7 @@ func (c *Checker) componentCall(e *syntax.CallExpr, tn *TypeName) Type {
 	if c.ctx != nil {
 		c.ctx.readsState = true
 	}
+	c.noteMain(e, "makes %s, a view", tn.name)
 	// Header arguments.
 	var params []*Param
 	for _, m := range comp.Params {

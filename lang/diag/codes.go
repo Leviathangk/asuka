@@ -998,11 +998,15 @@ cycle of references, which is never freed.`,
 
 	SpawnCapturesState = def(Code{
 		Name:    "spawn-captures-state",
-		Summary: "`spawn` that reads or changes state, or what isn't a value",
+		Summary: "`spawn`, or a server's handler with workers, that reads or changes state, or what isn't a value",
 		Why: `` + "`spawn`" + ` runs its block on another thread, while the main thread goes on
 changing state and a file's vars; it takes values only, copied as it
-starts, and gives a value back.`,
-		Fix:   "Read the state into a `let` first, and pass that; assign what `spawn` returns.",
+starts, and gives a value back. ` + "`http.serve`" + ` with ` + "`workers`" + ` runs its handler on
+threads of its own, as many as it's given, which share what it holds:
+values, closures made of them and platform objects, made before it
+starts. Neither calls a platform fn that's the main thread's (one that
+isn't ` + "`pure`" + ` or ` + "`anythread`" + `: a host's, a view's).`,
+		Fix:   "Read the state into a `let` first, and pass that; assign what `spawn` returns. For a handler, read what it needs before `serve`, into a `let`, and use that.",
 		Wrong: "component Total {\n  state items: [int] = []\n  state sum = 0\n  task {\n    sum = await spawn { items.count() }\n  }\n  Text(\"{sum}\")\n}\n",
 		Right: "component Total {\n  state items: [int] = []\n  state sum = 0\n  task {\n    let xs = items\n    sum = await spawn { xs.count() }\n  }\n  Text(\"{sum}\")\n}\n",
 	})

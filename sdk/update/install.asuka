@@ -209,15 +209,15 @@ async fn checkSigned(path: string, size: int, signature: string, key: bytes, wha
 
 // ---- The core's work over files (core/src/std/update.c) ----
 
-platform fn verifyFile(path: string, publicKey: bytes, signature: bytes) -> bool
-platform fn extract(archive: string, dir: string) -> bool
-platform fn deltaIndex(delta: string) -> string?
-platform fn deltaStart(delta: string) -> int
-platform fn deltaFile(delta: string, offset: int, length: int, oldDir: string, from: string, newDir: string, path: string, size: int, sha256: string, mode: int, blocks: string) -> bool
-platform fn makeDir(root: string, path: string) -> bool
-platform fn makeLink(root: string, path: string, target: string) -> bool
-platform fn validPath(path: string) -> bool
-platform fn failure() -> string
+anythread platform fn verifyFile(path: string, publicKey: bytes, signature: bytes) -> bool
+anythread platform fn extract(archive: string, dir: string) -> bool
+anythread platform fn deltaIndex(delta: string) -> string?
+anythread platform fn deltaStart(delta: string) -> int
+anythread platform fn deltaFile(delta: string, offset: int, length: int, oldDir: string, from: string, newDir: string, path: string, size: int, sha256: string, mode: int, blocks: string) -> bool
+anythread platform fn makeDir(root: string, path: string) -> bool
+anythread platform fn makeLink(root: string, path: string, target: string) -> bool
+anythread platform fn validPath(path: string) -> bool
+anythread platform fn failure() -> string
 
 struct DeltaIndex {
   from: string = ""

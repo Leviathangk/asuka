@@ -188,11 +188,11 @@ static void exit_now(int kind) {
 
 static void arrived(int kind) {
 	if (atomic_load(&readers[kind]) > 0) {
-		ak_post(arrived_main, (void *)(intptr_t)kind);
+		ak_loop_post(ak_loop_main(), arrived_main, (void *)(intptr_t)kind);
 		return;
 	}
 	if (!atomic_load(&graceful) || atomic_exchange(&ending, true)) exit_now(kind);
-	ak_post(arrived_main, (void *)(intptr_t)kind);
+	ak_loop_post(ak_loop_main(), arrived_main, (void *)(intptr_t)kind);
 }
 #endif
 

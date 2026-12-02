@@ -3,9 +3,23 @@
 
 void (*ak_thread_end)(void);
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+const char *ak_strerror(int e, char *buf, size_t cap) {
+	if (!cap) return "";
+#if defined(_WIN32)
+	if (strerror_s(buf, cap, e) != 0) snprintf(buf, cap, "error %d", e);
+#elif defined(__wasm__)
+	snprintf(buf, cap, "%s", strerror(e));  // one thread
+#else
+	// POSIX's strerror_r (this file asks for _POSIX_C_SOURCE, not GNU's).
+	if (strerror_r(e, buf, cap) != 0) snprintf(buf, cap, "error %d", e);
+#endif
+	return buf;
+}
 
 #if defined(_WIN32)
 

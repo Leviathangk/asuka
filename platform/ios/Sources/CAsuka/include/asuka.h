@@ -80,6 +80,12 @@ ASUKA_API int asuka_has_app(void);
 // exit code when it has ended already; as main ends, the process exits.
 ASUKA_API int asuka_program_main(int argc, char **argv, asuka_host_callbacks *callbacks);
 ASUKA_API int asuka_program_start(int argc, char **argv, asuka_host_callbacks *callbacks);
+// asuka_program_handoff (any thread) has asuka_program_main's loop give
+// the program to the host's: it returns -1 at its next turn, and from
+// then on post asks the host's loop to call asuka_run_posted, as
+// asuka_program_start's host does. A Linux program's host runs the
+// core's loop until a package loads GLib, then GLib's main loop.
+ASUKA_API void asuka_program_handoff(void (*post)(void));
 // Connects to asuka dev at host:port (a player: the simulator's, an
 // emulator's, a phone's, a desktop's): the CLI sends the app's bytecode
 // and loads it again on every save, keeping its state and views; the

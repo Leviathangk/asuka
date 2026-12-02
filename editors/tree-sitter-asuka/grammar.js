@@ -28,7 +28,7 @@ const SOFT_KEYWORDS = [
 // Words that are keywords only in one production; names elsewhere.
 const CONTEXTUAL = [
   'shader', 'at', 'static', 'variant', 'cleanup', 'with', 'release', 'private',
-  'bench', 'measure', 'preview', 'pure',
+  'bench', 'measure', 'preview', 'pure', 'anythread',
 ];
 
 const PREC = {
@@ -512,9 +512,13 @@ module.exports = grammar({
         'extern',
         // pure platform: "pure" is a keyword only right before "platform",
         // so the two are one token; an optional('pure') there costs the
-        // parser a third of its states.
+        // parser a third of its states. anythread platform likewise.
         seq(
-          choice('platform', alias(token(prec(1, seq('pure', /[ \t]+/, 'platform'))), 'pure platform')),
+          choice(
+            'platform',
+            alias(token(prec(1, seq('pure', /[ \t]+/, 'platform'))), 'pure platform'),
+            alias(token(prec(1, seq('anythread', /[ \t]+/, 'platform'))), 'anythread platform'),
+          ),
           optional(seq('(', field('prefix', $.identifier), ')')),
         ),
       )),

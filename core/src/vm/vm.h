@@ -78,6 +78,9 @@ bool ak_func_async(const ak_func *f);
 // ak_closure_async reports whether calling c (ak_call) starts a task and
 // returns its future, rather than running it to its end.
 bool ak_closure_async(const ak_closure *c);
+// ak_vm_closure_shareable is ak_share's check of a closure: the VM's, of
+// a function that reaches nothing of the main thread's (AK_F_MAIN).
+bool ak_vm_closure_shareable(const ak_closure *c, char *why, size_t n);
 // ak_vm_error_text is an error's message as Asuka's e.message reads it:
 // a user error's message method's (its field, its fn message(), its
 // type's and case's name), a runtime error's message. Owned.

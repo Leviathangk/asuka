@@ -445,6 +445,19 @@ ak_str *ak_vm_error_text(void *err) {
 	return ak_retain(ak_error_message(err));
 }
 
+bool ak_vm_closure_shareable(const ak_closure *c, char *why, size_t n) {
+	if (c->invoke != ak_vm_closure_invoke) {
+		snprintf(why, n, "a closure the run time made (a state's, a view's)");
+		return false;
+	}
+	const ak_func *f = c->fn;
+	if (f->flags & AK_F_MAIN) {
+		snprintf(why, n, "%s, which uses what's the main thread's (state, a store, a file's var, a platform fn the main thread runs)", f->name ? f->name->data : "a closure");
+		return false;
+	}
+	return true;
+}
+
 bool ak_closure_async(const ak_closure *c) {
 	if (c->invoke != ak_vm_closure_invoke) return false;
 	const ak_func *f = c->fn;

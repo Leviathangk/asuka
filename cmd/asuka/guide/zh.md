@@ -2542,7 +2542,7 @@ bench "fib 20" {
 - reserved-name: 语言本身在用的名称. 换一个名字。
 - return-value: `return` 带了函数不返回的值，或者在需要值时没有带. 去掉这个值，或者声明返回类型（`-> T`）并在每个地方都返回值。
 - row-without-key: 视图里的 `for` 遍历会变化的数据，却没有 `key`. 写出用什么标识一项：`for t in todos key t.id`。
-- spawn-captures-state: `spawn` 读取或修改了状态，或者用了不是值的东西. 先把状态读进一个 `let` 再传进去；把 `spawn` 的返回值赋给状态。
+- spawn-captures-state: `spawn` 或带 workers 的服务器处理函数读取或修改了状态，或者用了不是值的东西. 先把状态读进一个 `let` 再传进去；把 `spawn` 的返回值赋给状态。
 - special-method: 语言会调用的方法（equals、hash、description、toJSON、fromJSON）签名不对，语言无法调用. 按消息里说的签名来写这个方法；如果它不是为此而写的，就换个名字。
 - statement-in-view: 组件的视图之间写了语句. 把语句放进处理函数（`on press { … }`）、fn、task 或 effect；派生的值用 `let`。
 - syntax-error: 解析器在这里期望的是别的内容. 看消息里的“expected …, found …”：补上它期望的内容，或在它指出的位置闭合未闭合的部分。

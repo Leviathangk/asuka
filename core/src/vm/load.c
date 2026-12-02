@@ -370,6 +370,7 @@ ak_module *ak_module_load(const uint8_t *p, size_t n, char *err, size_t errcap) 
 	}
 	ak_module *m = ak_alloc(sizeof *m);
 	m->rc = 1;
+	ak_native_types_init(m);
 	m->nints = count(l, 8);
 	m->ints = ak_alloc(sizeof(int64_t) * (m->nints ? m->nints : 1));
 	for (uint32_t i = 0; i < m->nints; i++) m->ints[i] = (int64_t)ak_read_u64(&l->r);
@@ -455,7 +456,7 @@ static void module_free(void *ctx);
 void ak_module_release(ak_module *m) {
 	if (atomic_fetch_sub(&m->rc, 1) != 1) return;
 	if (!ak_signal_on_main_thread()) {
-		ak_post(module_free, m);
+		ak_loop_post(ak_loop_main(), module_free, m);
 		return;
 	}
 	module_free(m);
@@ -601,6 +602,7 @@ ak_module *ak_module_extend(ak_module *b, const uint8_t *p, size_t n, char *err,
 	}
 	ak_module *m = ak_alloc(sizeof *m);
 	m->rc = 1;
+	ak_native_types_init(m);
 	m->base = b;
 	ak_module_retain(b);
 	m->hash = b->hash;

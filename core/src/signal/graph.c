@@ -2,9 +2,48 @@
 // pull-value propagation.
 #include "signal/signal_impl.h"
 
+// The main thread's graph, and the thread's: a server's loop on a
+// thread of its own has one of its own (rfcs/0020), its handlers' tasks'
+// owners in it; every other thread reads the main's.
 static ak_graph graph;
-ak_graph *ak_sig = &graph;
+AK_TLS ak_graph *ak_sig = &graph;
 #define g ak_sig
+
+ak_graph *ak_signal_main_graph(void) { return &graph; }
+
+ak_graph *ak_signal_graph_new(void) {
+	ak_graph *n = ak_alloc(sizeof *n);
+	*n = (ak_graph){0};
+	// What reports an error nothing caught, and what keeps one: the
+	// main's, set before any loop starts.
+	n->on_error = graph.on_error;
+	n->on_error_ctx = graph.on_error_ctx;
+	n->err_retain = graph.err_retain;
+	n->err_release = graph.err_release;
+	n->panic_hook = graph.panic_hook;
+	n->panic_ctx = graph.panic_ctx;
+	return n;
+}
+
+ak_graph *ak_signal_graph_enter(ak_graph *n) {
+	ak_graph *was = ak_sig;
+	ak_sig = n ? n : &graph;
+	if (n && n != &graph) ak_signal_bind_graph_thread(n);
+	return was;
+}
+
+void ak_signal_graph_free(ak_graph *n) {
+	if (!n || n == &graph) return;
+	AK_ASSERT(ak_sig != n);
+	for (ak_link *l = n->free_links; l;) {
+		ak_link *next = l->next_dep;
+		ak_free(l);
+		l = next;
+	}
+	ak_vec_free(&n->queue);
+	ak_vec_free(&n->running);
+	ak_free(n);
+}
 
 static ak_link *new_link(void) {
 	ak_link *l = g->free_links;

@@ -5,9 +5,13 @@
 // serves. Its main replaces the program's own (lang/cgen's, weak).
 //
 // The loop is the core's own (asuka_program_main: what's posted runs, it
-// waits for more), or on Linux, when GLib is there, GLib's main loop, so
-// that what packages run through GLib's main context (asuka_linux_main, a
-// bus's signals) runs too: the core's posts go to it as idle callbacks.
+// waits for more). On Linux, once a package loads GLib (platform/http's
+// client, libsoup; a bus), the core's loop hands the program to GLib's
+// main loop (asuka_program_handoff), so that what packages run through
+// GLib's main context (asuka_linux_main, a bus's signals) runs too: the
+// core's posts go to it as idle callbacks. A program that never loads it
+// (a server, a tool) keeps the core's loop: a post is a lock and a
+// condition variable, not a GLib source (rfcs/0020).
 //
 // The program's name and version are compiled in (ASUKA_PROGRAM_NAME,
 // ASUKA_PROGRAM_VERSION); its directories follow internal/appdir's rules,
@@ -183,6 +187,12 @@ static gboolean run_posted(gpointer p) {
 
 // glib_post asks GLib's main loop to run what the core posted. Any thread.
 static void glib_post(void) { G(g_idle_add_full)(G_PRIORITY_DEFAULT, run_posted, NULL, NULL); }
+
+// to_glib: a package loaded GLib (any thread): the core's loop gives the
+// program to GLib's.
+static void to_glib(void) {
+	if (G(g_main_loop_new) && G(g_main_loop_run) && G(g_idle_add_full)) asuka_program_handoff(glib_post);
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -191,14 +201,14 @@ int main(int argc, char **argv) {
 	memset(&cb, 0, sizeof cb);
 	asuka_native_callbacks(&cb);
 #if defined(__linux__)
-	if (asuka_linux_glib() && G(g_main_loop_new) && G(g_main_loop_run) && G(g_idle_add_full)) {
-		cb.post = glib_post;
-		int code = asuka_program_start(argc, argv, &cb);
-		if (code >= 0) return code;
-		GMainLoop *loop = G(g_main_loop_new)(NULL, 0);
-		G(g_main_loop_run)(loop);  // the program exits as main ends
-		return 0;
-	}
+	asuka_linux_on_glib(to_glib);
+	int code = asuka_program_main(argc, argv, &cb);
+	if (code >= 0) return code;
+	// Handed off: GLib's main loop runs it, what was posted first.
+	GMainLoop *loop = G(g_main_loop_new)(NULL, 0);
+	glib_post();
+	G(g_main_loop_run)(loop);  // the program exits as main ends
+	return 0;
 #endif
 #if defined(_WIN32)
 	(void)argc, (void)argv;

@@ -140,13 +140,17 @@ pub enum ServerError: Error {
   listen(host: string, port: int, reason: string)
   /// A web page can't listen.
   unsupported
+  /// It can't serve with workers: what the handler holds can't be shared
+  /// by its threads, or workers isn't 1 or more.
+  workers(reason: string)
 
   /// The error's text: where it can't listen and why; that a web page
-  /// can't.
+  /// can't; why it can't have workers.
   fn message() -> string {
     match self {
       .listen(host, port, reason) => return "can't listen at {host}:{port}: {reason}"
       .unsupported => return "a web page can't listen (a program, a desktop app and a phone's app can)"
+      .workers(reason) => return "can't serve with workers: {reason}"
     }
   }
 }
@@ -195,13 +199,35 @@ pub struct Server {
 /// that started it: when that ends (main returns, its component goes),
 /// the server closes at once, its handlers cancelled. It throws
 /// ServerError when it can't listen.
-pub async fn serve(port: int, handler: async fn(Request) throws -> Reply, host: string = "127.0.0.1", limits: Limits = Limits(), onError: (fn(Request, Error))? = none, tls: net.ServerTLS? = none) throws -> Server {
+///
+/// With workers above 1 (os.cores(): one for each of the computer's
+/// cores) it answers on that many threads, each its own event loop: each
+/// accepts connections, reads their requests and runs their handlers
+/// itself, a connection its thread's from accept to close (the system
+/// spreads them between the threads on Linux; elsewhere they take turns
+/// at one socket). The handler is checked as spawn's work is
+/// (spawn-captures-state): it can't use state, a store, a file's var or
+/// the platform's main-thread functions, and what it captures is shared
+/// by the threads, frozen: a var it captured is each thread's own copy,
+/// what one changes the others don't see. What the threads share (a
+/// database, a cache) is a platform object or a worker, whose calls are
+/// safe from any thread. A handler that can't be shared throws
+/// ServerError.workers.
+pub async fn serve(port: int, handler: async fn(Request) throws -> Reply, host: string = "127.0.0.1", limits: Limits = Limits(), onError: (fn(Request, Error))? = none, tls: net.ServerTLS? = none, workers: int = 1) throws -> Server {
   if port < 0 || port > 65535 {
     throw ServerError.listen(host: host, port: port, reason: "a port is 0 to 65535")
   }
+  if workers < 1 {
+    throw ServerError.workers(reason: "workers is {workers}: it's 1 or more")
+  }
   let report = onError ?? ((req: Request, e: Error) => eprint("http: {req.method} {req.path}: {e.message}"))
   let l = limits
-  let h = srvOpen(dispatcher(handler, report), host, port, [l.headerSize, l.bodySize, l.connections, l.headerTimeout.milliseconds(), l.readTimeout.milliseconds(), l.idleTimeout.milliseconds()], if let t = tls { t.handle } else { 0 })
+  var h = 0
+  do {
+    h = try srvOpen(dispatcher(handler, report), host, port, [l.headerSize, l.bodySize, l.connections, l.headerTimeout.milliseconds(), l.readTimeout.milliseconds(), l.idleTimeout.milliseconds()], if let t = tls { t.handle } else { 0 }, workers)
+  } catch e {
+    throw ServerError.workers(reason: e.message)
+  }
   if h == 0 {
     throw ServerError.unsupported
   }
@@ -294,17 +320,17 @@ pub struct Router {
 
 // ---- What the server's C does (core/src/std/httpserver.c) ----
 
-platform fn srvOpen(dispatch: async fn(int), host: string, port: int, limits: [int], tls: int) -> int
-platform async fn srvListen(server: int) -> string
-platform fn srvPort(server: int) -> int
-platform async fn srvClose(server: int, graceMs: int)
-platform async fn srvWait(server: int)
-platform fn srvRequest(id: int) -> [string]
-platform fn srvBody(id: int) -> bytes
-platform fn srvReply(id: int, status: int, headers: [string], body: bytes) throws
-platform fn srvStart(id: int, status: int, headers: [string]) throws -> bool
-platform async fn srvWrite(id: int, data: bytes) -> bool
-platform fn srvEnd(id: int)
+anythread platform fn srvOpen(dispatch: async fn(int), host: string, port: int, limits: [int], tls: int, workers: int) throws -> int
+anythread platform async fn srvListen(server: int) -> string
+anythread platform fn srvPort(server: int) -> int
+anythread platform async fn srvClose(server: int, graceMs: int)
+anythread platform async fn srvWait(server: int)
+anythread platform fn srvRequest(id: int) -> [string]
+anythread platform fn srvBody(id: int) -> bytes
+anythread platform fn srvReply(id: int, status: int, headers: [string], body: bytes) throws
+anythread platform fn srvStart(id: int, status: int, headers: [string]) throws -> bool
+anythread platform async fn srvWrite(id: int, data: bytes) -> bool
+anythread platform fn srvEnd(id: int)
 
 // dispatcher is what the server's thread hands each request to: it
 // reads the request, runs the handler, and sends its reply.

@@ -20,9 +20,9 @@
 // it as the program would (its exit code).
 //
 // What the process and the machine are, os.hostname(), pid(), ppid(),
-// user(), target(), arch() and executable(), is the same in a test as
-// out of one: the machine's (but user().home, which os.fake's env: HOME
-// says, as fs.home's).
+// user(), target(), arch(), executable() and cores(), is the same in a
+// test as out of one: the machine's (but user().home, which os.fake's
+// env: HOME says, as fs.home's).
 
 import std/flag
 
@@ -39,10 +39,10 @@ fn fd(s: Stdio) -> int {
 
 /// The arguments the program was started with, without the program
 /// itself (empty in an app on a phone or the web).
-pub platform fn args() -> [string]
+pub anythread platform fn args() -> [string]
 
 /// The program as it was started (its path or its name: argv[0]).
-pub platform fn program() -> string
+pub anythread platform fn program() -> string
 
 /// The command line (args()) read into a T by std/flag (flag.parse),
 /// from what the compiler knows of T: --help and --version print what
@@ -78,9 +78,9 @@ pub fn flags<T>() -> T {
 }
 
 /// An environment variable's value, none when it isn't set.
-pub platform fn env(name: string) -> string?
+pub anythread platform fn env(name: string) -> string?
 
-platform fn environList() -> [string]
+anythread platform fn environList() -> [string]
 
 /// Every environment variable, by name.
 pub fn environ() -> [string: string] {
@@ -95,22 +95,22 @@ pub fn environ() -> [string: string] {
 }
 
 /// The working directory.
-pub platform fn cwd() -> string
+pub anythread platform fn cwd() -> string
 
 /// Ends the process at once with code (0 success, 1 to 255 failure):
 /// stdout and stderr are flushed; defers and other tasks don't run. In a
 /// test it ends the task that called it instead (FakeOS.run says the
 /// code).
-pub platform fn exit(code: int) -> never
+pub anythread platform fn exit(code: int) -> never
 
 /// A line of stdin, without its line ending; none at its end. It waits
 /// for the line, holding the main thread: lines() doesn't.
-pub platform fn readLine() -> string?
+pub anythread platform fn readLine() -> string?
 
 /// The rest of stdin, waiting for its end.
-pub platform fn readAll() -> bytes
+pub anythread platform fn readAll() -> bytes
 
-platform fn readLines() -> [string]?
+anythread platform fn readLines() -> [string]?
 
 /// stdin's lines as they come, read on another thread, so the program
 /// goes on meanwhile:
@@ -129,8 +129,8 @@ pub fn lines() -> Stream<string> = Stream(send => {
   }
 })
 
-platform fn write(fd: int, text: string)
-platform fn writeBytes(fd: int, data: bytes)
+anythread platform fn write(fd: int, text: string)
+anythread platform fn writeBytes(fd: int, data: bytes)
 
 /// Writes text to stdout or stderr as it is (no line ending), at once:
 /// nothing is buffered (as print and eprint aren't), so it's on the
@@ -146,10 +146,10 @@ pub fn writeBytesTo(stream: Stdio, data: bytes) {
   writeBytes(fd(stream), data)
 }
 
-platform fn buffer(fd: int, size: int)
-platform fn put(fd: int, text: string)
-platform fn putBytes(fd: int, data: bytes)
-platform fn flushOut(fd: int)
+anythread platform fn buffer(fd: int, size: int)
+anythread platform fn put(fd: int, text: string)
+anythread platform fn putBytes(fd: int, data: bytes)
+anythread platform fn flushOut(fd: int)
 
 /// A buffered writer of stdout or stderr, from os.writer: many small
 /// writes gathered into one buffer and written to the stream a block at a
@@ -207,7 +207,7 @@ pub fn writer(stream: Stdio = .stdout, size: int = 65536) -> Writer {
   return Writer(out: f)
 }
 
-platform fn isTerminal(fd: int) -> bool
+anythread platform fn isTerminal(fd: int) -> bool
 
 /// Whether a stream is a terminal (a person), not a file or a pipe: color
 /// and prompts only for one.
@@ -219,16 +219,22 @@ pub fn terminal(stream: Stdio) -> bool = isTerminal(fd(stream))
 /// The machine's name, as its network knows it (gethostname,
 /// GetComputerNameEx's DNS name). "localhost" on the web, which has
 /// none to see, and where the system gives none.
-pub platform fn hostname() -> string
+pub anythread platform fn hostname() -> string
 
 /// The process's id (getpid, GetCurrentProcessId). 0 on the web, which
 /// has no processes.
-pub platform fn pid() -> int
+pub anythread platform fn pid() -> int
+
+/// How many cores the program may run on: those its affinity allows
+/// (taskset, a container's cpuset; Windows' affinity mask), else the
+/// system's online ones. What http.serve's workers is usually given. 1
+/// on the web.
+pub anythread platform fn cores() -> int
 
 /// The id of the process that started this one (getppid; on Windows,
 /// the one it was started by, as the system's snapshot of processes
 /// says). 0 on the web, and when it's gone (Windows).
-pub platform fn ppid() -> int
+pub anythread platform fn ppid() -> int
 
 /// Who a process runs as: os.user().
 pub struct User {
@@ -248,7 +254,7 @@ pub struct User {
   gid: int? = none
 }
 
-platform fn userInfo() -> [string]
+anythread platform fn userInfo() -> [string]
 
 /// The user the process runs as.
 ///
@@ -259,7 +265,7 @@ pub fn user() -> User {
   return User(name: f[0], home: f[1], uid: f[2].toInt(), gid: f[3].toInt())
 }
 
-platform fn targetCode() -> int
+anythread platform fn targetCode() -> int
 
 /// The system the process runs on: .macOS, .windows, .linux, .iOS,
 /// .android or .web (never .unknown). It's the one the program was built
@@ -291,7 +297,7 @@ pub enum Arch {
   riscv64
 }
 
-platform fn archCode() -> int
+anythread platform fn archCode() -> int
 
 /// The CPU architecture the process runs as.
 pub fn arch() -> Arch = match archCode() {
@@ -314,7 +320,7 @@ pub fn arch() -> Arch = match archCode() {
 /// program with, as go run's is the one it builds. An iOS app's is its
 /// bundle's executable; none on Android (an app runs in the system's
 /// app_process) and the web.
-pub platform fn executable() -> string?
+pub anythread platform fn executable() -> string?
 
 // ---------------------------------------------------------------------
 // Signals

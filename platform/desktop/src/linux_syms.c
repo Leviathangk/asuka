@@ -84,11 +84,37 @@ static bool open_lib(int lib) {
 	return true;
 }
 
+// What's told once GLib's stack is loaded (asuka_linux_on_glib), and
+// whether it was.
+static void (*on_glib)(void);
+static bool glib_told;
+
+// tell_glib calls on_glib if GLib's stack is loaded and it hasn't been
+// told; mu not held (it may load more).
+static void tell_glib(void) {
+	pthread_mutex_lock(&mu);
+	void (*fn)(void) = NULL;
+	if (on_glib && !glib_told && handles[ASUKA_LIB_GLIB] && handles[ASUKA_LIB_GOBJECT] && handles[ASUKA_LIB_GIO]) {
+		glib_told = true;
+		fn = on_glib;
+	}
+	pthread_mutex_unlock(&mu);
+	if (fn) fn();
+}
+
+void asuka_linux_on_glib(void (*fn)(void)) {
+	pthread_mutex_lock(&mu);
+	on_glib = fn;
+	pthread_mutex_unlock(&mu);
+	tell_glib();
+}
+
 bool asuka_linux_load(int lib) {
 	if (lib < 0 || lib >= ASUKA_LIB_COUNT) return false;
 	pthread_mutex_lock(&mu);
 	bool ok = open_lib(lib);
 	pthread_mutex_unlock(&mu);
+	tell_glib();
 	return ok;
 }
 
@@ -99,6 +125,7 @@ static const asuka_linux_t *open_libs(const int *libs, size_t n) {
 	for (size_t i = 0; i < n; i++) open_lib(libs[i]);
 	bool ok = handles[ASUKA_LIB_GLIB] && handles[ASUKA_LIB_GOBJECT] && handles[ASUKA_LIB_GIO];
 	pthread_mutex_unlock(&mu);
+	if (ok) tell_glib();
 	return ok ? &asuka_linux_fns : NULL;
 }
 

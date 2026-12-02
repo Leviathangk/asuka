@@ -116,7 +116,7 @@ void ak_cz_fail_os(const char *path) {
 	case ENOTEMPTY: kind = AK_CZ_NOT_EMPTY; break;
 	default: kind = AK_CZ_OTHER;
 	}
-	ak_cz_fail(kind, path, "%s", strerror(e));
+	ak_cz_fail(kind, path, "%s", ak_strerror(e, (char[128]){0}, 128));
 }
 #endif
 

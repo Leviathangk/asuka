@@ -270,16 +270,24 @@ static bool run_query(asq_fn f, uint64_t conn, const ak_buf *in, ak_buf *tmp, ak
 // the main thread (execNow, migrateConn) waits for those sent before
 // it; and a close waits for them too: the connection closes on the
 // statements' thread after the last.
+//
+// A server's loops (rfcs/0020) use the same connections from threads of
+// their own: the table is under q_mu, a connection in use (users) isn't
+// freed under a statement, and asq's connection is used by one thread at
+// a time (use: SQLite's multi-thread mode), the statements' thread's
+// statement or a loop's execNow.
 
 typedef struct dbconn {
 	int64_t id;
 	uintptr_t asq;    // asq's connection
 	uint32_t queued;  // statements sent and not yet run (q_mu)
+	uint32_t users;   // calls between finding it and done with it (q_mu)
 	bool closing;     // closed with statements queued: the last closes it (q_mu)
+	ak_mutex use;     // held while asq's connection runs a statement
 } dbconn;
 
-static AK_VEC(dbconn *) conns;  // the open ones; main thread only
-static int64_t last_conn;
+static AK_VEC(dbconn *) conns;  // the open ones (q_mu)
+static int64_t last_conn;       // q_mu
 
 static ak_mutex q_mu = AK_MUTEX_INIT;
 static ak_cond q_cond;  // a statement queued
@@ -293,25 +301,41 @@ static void q_init(void) {
 	q_inited = true;
 }
 
-// conn_of is the open connection id names, or NULL with an error thrown.
-static dbconn *conn_of(int64_t id) {
-	for (uint32_t i = 0; i < conns.len; i++)
-		if (conns.data[i]->id == id) return conns.data[i];
-	ak_throw_msg("sqlite: the database is closed");
-	return NULL;
+static void conn_close(asq_fn f, dbconn *c) {
+	uint8_t out[64];
+	if (f) f(ASQ_CLOSE, c->asq, 0, NULL, 0, out, sizeof out);
+	ak_mutex_destroy(&c->use);
+	ak_free(c);
 }
 
-// conn_wait waits for the statements sent on c before (main thread).
+// conn_of is the open connection id names, in use until conn_done, or
+// NULL with an error thrown.
+static dbconn *conn_of(int64_t id) {
+	ak_mutex_lock(&q_mu);
+	q_init();
+	dbconn *c = NULL;
+	for (uint32_t i = 0; i < conns.len && !c; i++)
+		if (conns.data[i]->id == id) c = conns.data[i];
+	if (c) c->users++;
+	ak_mutex_unlock(&q_mu);
+	if (!c) ak_throw_msg("sqlite: the database is closed");
+	return c;
+}
+
+// conn_done ends a use conn_of began: a connection closed meanwhile, with
+// nothing queued, closes now.
+static void conn_done(dbconn *c) {
+	ak_mutex_lock(&q_mu);
+	bool close = --c->users == 0 && c->closing && c->queued == 0;
+	ak_mutex_unlock(&q_mu);
+	if (close) conn_close(lib(false), c);
+}
+
+// conn_wait waits for the statements sent on c before (an execNow).
 static void conn_wait(dbconn *c) {
 	ak_mutex_lock(&q_mu);
 	while (c->queued) ak_cond_wait(&q_idle, &q_mu);
 	ak_mutex_unlock(&q_mu);
-}
-
-static void conn_close(asq_fn f, dbconn *c) {
-	uint8_t out[64];
-	if (f) f(ASQ_CLOSE, c->asq, 0, NULL, 0, out, sizeof out);
-	ak_free(c);
 }
 
 // ---- The statements' thread ----
@@ -323,7 +347,8 @@ typedef struct job {
 	char msg[512];
 	bool ok;
 	bool running, cancelled;
-	ak_future *fut;  // retained; main thread only
+	ak_future *fut;  // retained; the loop's only
+	ak_loop *loop;   // the sender's, which the answer is delivered to
 	struct job *next;
 } job;
 
@@ -373,21 +398,22 @@ static void worker(void *arg) {
 		if (skip) {
 			j->ok = false;
 			snprintf(j->msg, sizeof j->msg, "sqlite: cancelled");
-		} else if (j->query) {
-			j->ok = run_query(f, c->asq, &j->in, &tmp, &j->out, j->msg, sizeof j->msg);
 		} else {
-			j->ok = run_exec(f, c->asq, &j->in, &tmp, &j->out, j->msg, sizeof j->msg);
+			ak_mutex_lock(&c->use);
+			if (j->query) j->ok = run_query(f, c->asq, &j->in, &tmp, &j->out, j->msg, sizeof j->msg);
+			else j->ok = run_exec(f, c->asq, &j->in, &tmp, &j->out, j->msg, sizeof j->msg);
+			ak_mutex_unlock(&c->use);
 		}
 		ak_mutex_lock(&q_mu);
 		j->running = false;
 		j->conn = NULL;
 		bool last = --c->queued == 0;
-		bool close = last && c->closing;
+		bool close = last && c->closing && c->users == 0;
 		if (last) ak_cond_broadcast(&q_idle);
 		ak_mutex_unlock(&q_mu);
 		if (close) conn_close(f, c);
 		if (tmp.cap > (1u << 22)) ak_buf_free(&tmp);
-		ak_post(deliver, j);
+		ak_loop_post(j->loop, deliver, j);
 	}
 }
 
@@ -413,6 +439,7 @@ static ak_future *submit(bool query, dbconn *conn, ak_buf in) {
 	j->conn = conn;
 	j->in = in;
 	j->fut = ak_retain(fut);
+	j->loop = ak_loop_current();
 	fut->ctx = j;
 	fut->cancel = job_cancel;
 	ak_mutex_lock(&q_mu);
@@ -423,7 +450,9 @@ static ak_future *submit(bool query, dbconn *conn, ak_buf in) {
 		// No threads: run it here.
 		asq_fn f = lib(false);
 		ak_buf tmp = {0};
+		ak_mutex_lock(&conn->use);
 		j->ok = query ? run_query(f, conn->asq, &j->in, &tmp, &j->out, j->msg, sizeof j->msg) : run_exec(f, conn->asq, &j->in, &tmp, &j->out, j->msg, sizeof j->msg);
+		ak_mutex_unlock(&conn->use);
 		j->conn = NULL;
 		ak_buf_free(&tmp);
 		ak_sched_hold();
@@ -462,9 +491,13 @@ static ak_val b_open(ak_val *a, uint32_t n) {
 		if (!parse(&out, &an)) ak_throw_msg("%s", an.msg);
 		else {
 			dbconn *c = ak_alloc(sizeof *c);
-			c->id = id = ++last_conn;
+			memset(c, 0, sizeof *c);
+			ak_mutex_init(&c->use);
 			c->asq = (uintptr_t)ak_read_u64(&an.body);
+			ak_mutex_lock(&q_mu);
+			c->id = id = ++last_conn;
 			ak_vec_push(&conns, c);
+			ak_mutex_unlock(&q_mu);
 		}
 	}
 	ak_buf_free(&in);
@@ -477,16 +510,16 @@ static ak_val b_open(ak_val *a, uint32_t n) {
 static ak_val b_close(ak_val *a, uint32_t n) {
 	AK_UNUSED(n);
 	dbconn *c = NULL;
+	ak_mutex_lock(&q_mu);
 	for (uint32_t i = 0; i < conns.len && !c; i++) {
 		if (conns.data[i]->id != a[0].i) continue;
 		c = conns.data[i];
 		conns.data[i] = conns.data[--conns.len];
 	}
-	if (!c) return (ak_val){0};
-	ak_mutex_lock(&q_mu);
-	bool now = c->queued == 0;
-	c->closing = !now;
+	bool now = c && c->queued == 0 && c->users == 0;
+	if (c) c->closing = !now;
 	ak_mutex_unlock(&q_mu);
+	if (!c) return (ak_val){0};
 	if (now) conn_close(lib(false), c);
 	return (ak_val){0};
 }
@@ -502,7 +535,11 @@ static ak_val b_exec(ak_val *a, uint32_t n) {
 	stmt_in(&in, 0, a[1].p, a[2].p);
 	char msg[512];
 	ak_arr *res = NULL;
-	if (run_exec(f, c->asq, &in, &tmp, &out, msg, sizeof msg)) {
+	ak_mutex_lock(&c->use);
+	bool ok = run_exec(f, c->asq, &in, &tmp, &out, msg, sizeof msg);
+	ak_mutex_unlock(&c->use);
+	conn_done(c);
+	if (ok) {
 		ak_reader r = {.p = out.data, .len = out.len};
 		res = names_of(&r);
 	} else {
@@ -541,6 +578,7 @@ static ak_val b_migrate(ak_val *a, uint32_t n) {
 	dbconn *c = conn_of(a[0].i);
 	if (!c) return (ak_val){0};
 	conn_wait(c);
+	ak_mutex_lock(&c->use);  // the whole migration, one statement after another
 	uint64_t conn = c->asq;
 	ak_arr *steps = a[1].p;
 	ak_buf in = {0}, tmp = {0}, out = {0}, names = {0};
@@ -590,6 +628,8 @@ static ak_val b_migrate(ak_val *a, uint32_t n) {
 			snprintf(why, sizeof why, "sqlite: migration %lld: %s", (long long)v + 1, msg);
 		}
 	}
+	ak_mutex_unlock(&c->use);
+	conn_done(c);
 	ak_arr *res = NULL;
 	if (ok) {
 		ak_buf all = {0};
@@ -615,7 +655,9 @@ static ak_val b_run(ak_val *a, uint32_t n) {
 	if (!c) return (ak_val){0};
 	ak_buf in = {0};
 	stmt_in(&in, 0, a[1].p, a[2].p);
-	return (ak_val){.p = submit(false, c, in)};
+	ak_future *f = submit(false, c, in);
+	conn_done(c);
+	return (ak_val){.p = f};
 }
 
 static ak_val b_query(ak_val *a, uint32_t n) {
@@ -625,7 +667,9 @@ static ak_val b_query(ak_val *a, uint32_t n) {
 	if (!c) return (ak_val){0};
 	ak_buf in = {0};
 	stmt_in(&in, ASQ_READS, a[1].p, a[2].p);
-	return (ak_val){.p = submit(true, c, in)};
+	ak_future *f = submit(true, c, in);
+	conn_done(c);
+	return (ak_val){.p = f};
 }
 
 #endif  // !__wasm__

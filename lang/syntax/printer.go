@@ -730,6 +730,9 @@ func (p *printer) funcDecl(d *FuncDecl) {
 	if d.Pure.IsValid() {
 		p.write("pure ")
 	}
+	if d.AnyThread.IsValid() {
+		p.write("anythread ")
+	}
 	if d.Native.IsValid() {
 		if d.NativePrefix != nil {
 			p.write("platform(" + d.NativePrefix.Name + ") ")

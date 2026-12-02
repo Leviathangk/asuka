@@ -3617,7 +3617,7 @@ bench "fib 20" {
 - reserved-name: a name the language uses itself. Name it otherwise.
 - return-value: a `return` with a value the function doesn't give, or without one it does. Drop the value, or declare the result (`-> T`) and return one everywhere.
 - row-without-key: a `for` in a view over items that change, without a `key`. Say what identifies an item: `for t in todos key t.id`.
-- spawn-captures-state: `spawn` that reads or changes state, or what isn't a value. Read the state into a `let` first, and pass that; assign what `spawn` returns.
+- spawn-captures-state: `spawn`, or a server's handler with workers, that reads or changes state, or what isn't a value. Read the state into a `let` first, and pass that; assign what `spawn` returns.
 - special-method: a method the language calls (equals, hash, description, toJSON, fromJSON) with a signature it can't call. Give the method the signature the message says, or another name if it isn't meant for that.
 - statement-in-view: a statement among a component's views. Put statements in a handler (`on press { … }`), a fn, a task or an effect; a derived value is a `let`.
 - syntax-error: the parser expected something else here. Read the message's "expected …, found …": write what it expected, or close what's open where it says.

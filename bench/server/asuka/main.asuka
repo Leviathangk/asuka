@@ -1,6 +1,6 @@
 // The users API (../README.md) on platform/http: its Router, std/json
 // and std/template. What ../go and ../roc serve too. `PORT=8080
-// ./dist/server-bench`.
+// ./dist/server-bench`; WORKERS=n: its loops (default: os.cores()).
 
 import platform/http
 import platform/os
@@ -110,7 +110,10 @@ async fn main() throws {
     })
     .route("*", "/*rest", async req => notFound())
   let port = (os.env("PORT") ?? "8080").toInt() ?? 8080
-  let s = try await http.serve(port, api.handler(), limits: http.Limits(connections: 1024))
-  print("listening on 127.0.0.1:{port}")
+  // A loop for each core it may use (rfcs/0020); WORKERS=1: the one
+  // loop of before.
+  let workers = (os.env("WORKERS") ?? "").toInt() ?? os.cores()
+  let s = try await http.serve(port, api.handler(), limits: http.Limits(connections: 1024), workers: workers)
+  print("listening on 127.0.0.1:{port}, {workers} workers")
   await s.wait()
 }

@@ -17,6 +17,7 @@
 #include "std/httpserver.h"
 #include "signal/signal.h"
 #include "base/thread.h"
+#include "vm/vm.h"
 
 #include <stdatomic.h>
 
@@ -643,6 +644,267 @@ TEST(http_server_many) {
 	}
 	CHECK_EQ_INT(atomic_load(&handled) - before, 3 * N);
 	close_server(h, 1000);
+	ak_buf_free(&seen_remote);
+}
+
+// ---- Workers (rfcs/0020) ----
+
+// The workers' dispatch: on a server's loop, never the main thread;
+// each request counted by its loop. /text answers; /slow waits (its
+// task cancelled when the server closes at once); /owner adds a cleanup
+// to the owner it runs in (the loop's server's), and answers.
+enum { MAXLOOPS = 8 };
+static ak_mutex wmu = AK_MUTEX_INIT;
+static ak_loop *wloops[MAXLOOPS];
+static int wcounts[MAXLOOPS];
+static atomic_int wmain, wslow, wcleanups, wcancelled;
+extern ak_invoke_fn ak_http_test_shareable;
+
+static void wcount(void) {
+	ak_loop *l = ak_loop_current();
+	if (ak_loop_is_main(l)) atomic_fetch_add(&wmain, 1);
+	ak_mutex_lock(&wmu);
+	for (int i = 0; i < MAXLOOPS; i++) {
+		if (!wloops[i]) wloops[i] = l;
+		if (wloops[i] == l) {
+			wcounts[i]++;
+			break;
+		}
+	}
+	ak_mutex_unlock(&wmu);
+}
+
+static void wcleanup(void *p) {
+	AK_UNUSED(p);
+	atomic_fetch_add(&wcleanups, 1);
+}
+
+static void wnothing(void *p) { AK_UNUSED(p); }
+
+static void wtask_cancel(ak_future *f) {
+	atomic_fetch_add(&wcancelled, 1);
+	ak_throw_cancel();
+	ak_future_reject(f, ak_error_take());
+}
+
+static ak_val wdispatch(ak_closure *c, ak_val *args, uint32_t n) {
+	AK_UNUSED(c), AK_UNUSED(n);
+	int64_t id = args[0].i;
+	wcount();
+	ak_arr *parts = lib("http.srvRequest")(args, 1).p;
+	ak_str *path = ak_arr_vals(parts)[1].p;
+	ak_future *f = ak_future_new(AK_K_VOID);
+	if (strcmp(path->data, "/slow") == 0) {
+		f->cancel = wtask_cancel;
+		atomic_fetch_add(&wslow, 1);
+		ak_loop_post(ak_loop_main(), wnothing, NULL);  // the test's pump looks again
+		ak_release(parts);
+		return (ak_val){.p = f};
+	}
+	if (strcmp(path->data, "/owner") == 0) ak_on_cleanup(wcleanup, NULL);
+	reply(id, 200, "text/plain", "hello", 5);
+	ak_release(parts);
+	ak_future_resolve(f, (ak_val){0});
+	return (ak_val){.p = f};
+}
+
+static void wreset(void) {
+	memset(wloops, 0, sizeof wloops);
+	memset(wcounts, 0, sizeof wcounts);
+	wmain = wslow = wcleanups = wcancelled = 0;
+}
+
+// wserver opens a server of loops, its dispatch d; it's listening once
+// it returns (its port in *port), or (*port 0) it threw, err its error.
+static int64_t wserver(ak_closure *d, int64_t loops, int *port, char *err, size_t nerr) {
+	ak_signal_bind_thread();
+	ak_arr *lim = ak_arr_new(AK_K_INT, NULL, 6);
+	ak_val args[6] = {{.p = d}, {.p = ak_str_c("127.0.0.1")}, {.i = 0}, {.p = lim}, {.i = 0}, {.i = loops}};
+	int64_t h = lib("http.srvOpen")(args, 6).i;
+	ak_release(args[1].p);
+	ak_release(lim);
+	*port = 0;
+	if (err) err[0] = 0;
+	if (ak_error_pending()) {
+		void *e = ak_error_take();
+		if (err) snprintf(err, nerr, "%s", ak_error_message(e)->data);
+		ak_release(e);
+		return 0;
+	}
+	ak_val a = {.i = h};
+	ak_future *f = lib("http.srvListen")(&a, 1).p;
+	while (f->state == AK_FUT_PENDING) pump();
+	ak_str *e = f->result.p;
+	if (e->len) T_FAIL("listen: %s", e->data);
+	ak_release(f);
+	*port = (int)lib("http.srvPort")(&a, 1).i;
+	return h;
+}
+
+static ak_closure *wclosure(void) {
+	ak_http_test_shareable = wdispatch;
+	return ak_closure_new(wdispatch, NULL, 0, NULL);
+}
+
+// Four loops answer every connection, each connection its loop's, and
+// none on the main thread; on Linux (SO_REUSEPORT) the system spreads
+// them between the loops' sockets.
+TEST(http_workers_answer) {
+	wreset();
+	int port;
+	ak_closure *d = wclosure();
+	int64_t h = wserver(d, 4, &port, NULL, 0);
+	ak_release(d);
+	REQUIRE(port > 0);
+	enum { N = 64 };
+	static client cs[N];
+	static const char *req = "GET /text HTTP/1.1\r\nHost: x\r\n\r\nGET /owner HTTP/1.1\r\nHost: x\r\n\r\nGET /text HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+	for (int i = 0; i < N; i++) {
+		cs[i] = (client){.port = port, .send = req};
+		start(&cs[i]);
+	}
+	for (int i = 0; i < N; i++) {
+		wait_client(&cs[i]);
+		CHECK_EQ_INT(count(got(&cs[i]), "hello"), 3);
+		ak_buf_free(&cs[i].got);
+	}
+	int total = 0, loops = 0;
+	for (int i = 0; i < MAXLOOPS; i++) {
+		total += wcounts[i];
+		if (wcounts[i]) loops++;
+	}
+	CHECK_EQ_INT(total, 3 * N);
+	CHECK_EQ_INT(atomic_load(&wmain), 0);
+	CHECK(loops <= 4);
+#if defined(__linux__)
+	// 64 connections on 4 sockets: all on one has odds of 4^-63.
+	CHECK(loops >= 2);
+#endif
+	// Each connection's requests on one loop: its three in a row there
+	// (counted as the loop runs them, so a loop's count is a multiple of
+	// 3).
+	for (int i = 0; i < MAXLOOPS; i++) CHECK_EQ_INT(wcounts[i] % 3, 0);
+	// Closing lets every loop's server go: their owners disposed, the
+	// cleanups the handlers added run (on their loops).
+	CHECK_EQ_INT(atomic_load(&wcleanups), 0);
+	close_server(h, 1000);
+	CHECK_EQ_INT(atomic_load(&wcleanups), N);
+	CHECK(!ak_sched_held());
+	// Closed: nothing answers at its port.
+	client c;
+	run(port, &c, "GET /text HTTP/1.1\r\nHost: x\r\n\r\n", NULL);
+	CHECK_EQ_STR(got(&c), "");
+	ak_buf_free(&c.got);
+}
+
+// Closing at once cancels the handlers running on the loops; a grace
+// waits for them, then does the same; a server closed before it
+// listens, or never listened, goes.
+TEST(http_workers_close) {
+	wreset();
+	int port;
+	ak_closure *d = wclosure();
+	int64_t h = wserver(d, 3, &port, NULL, 0);
+	REQUIRE(port > 0);
+	enum { N = 6 };
+	client cs[N];
+	for (int i = 0; i < N; i++) {
+		cs[i] = (client){.port = port, .send = "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n"};
+		start(&cs[i]);
+	}
+	while (atomic_load(&wslow) < N) pump();
+	close_server(h, 0);
+	CHECK_EQ_INT(atomic_load(&wcancelled), N);
+	for (int i = 0; i < N; i++) {
+		wait_client(&cs[i]);
+		CHECK(cs[i].got.len == 0 && cs[i].eof);
+		ak_buf_free(&cs[i].got);
+	}
+
+	// A grace that runs out.
+	wreset();
+	h = wserver(d, 2, &port, NULL, 0);
+	REQUIRE(port > 0);
+	client c = {.port = port, .send = "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n"};
+	start(&c);
+	while (atomic_load(&wslow) < 1) pump();
+	close_server(h, 50);
+	CHECK_EQ_INT(atomic_load(&wcancelled), 1);
+	wait_client(&c);
+	ak_buf_free(&c.got);
+
+	// Closed before it listens: no thread starts; its close returns.
+	ak_arr *lim = ak_arr_new(AK_K_INT, NULL, 6);
+	ak_val args[6] = {{.p = d}, {.p = ak_str_c("127.0.0.1")}, {.i = 0}, {.p = lim}, {.i = 0}, {.i = 4}};
+	h = lib("http.srvOpen")(args, 6).i;
+	REQUIRE(!ak_error_pending());
+	close_server(h, 1000);
+	ak_val a = {.i = h};
+	ak_future *f = lib("http.srvListen")(&a, 1).p;
+	CHECK(f->state == AK_FUT_DONE && ((ak_str *)f->result.p)->len > 0);
+	ak_release(f);
+
+	// Its owner disposed (the task that served it ended): it closes at
+	// once.
+	wreset();
+	ak_owner *prev = ak_owner_enter();
+	ak_owner *o = ak_current_owner();
+	ak_owner_retain(o);
+	h = wserver(d, 2, &port, NULL, 0);
+	ak_owner_leave(prev);
+	REQUIRE(port > 0);
+	c = (client){.port = port, .send = "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n"};
+	start(&c);
+	while (atomic_load(&wslow) < 1) pump();
+	ak_owner_dispose(o);
+	ak_owner_release(o);
+	a = (ak_val){.i = h};
+	f = lib("http.srvWait")(&a, 1).p;
+	while (f->state == AK_FUT_PENDING) pump();
+	ak_release(f);
+	while (ak_sched_held()) pump();
+	CHECK_EQ_INT(atomic_load(&wcancelled), 1);
+	wait_client(&c);
+	ak_buf_free(&c.got);
+	ak_release(args[1].p);
+	ak_release(lim);
+	ak_release(d);
+}
+
+static ak_val other_invoke(ak_closure *c, ak_val *args, uint32_t n) {
+	AK_UNUSED(c), AK_UNUSED(args), AK_UNUSED(n);
+	return (ak_val){0};
+}
+
+// A dispatch that holds what can't be shared: refused, nothing frozen.
+TEST(http_workers_refuse) {
+	int port;
+	char err[300];
+	// A closure the run time made (not the VM's: a state's, a view's).
+	ak_closure *inner = ak_closure_new(other_invoke, NULL, 0, NULL);
+	ak_http_test_shareable = wdispatch;
+	static const uint8_t ref[] = {AK_K_REF};
+	ak_closure *d = ak_closure_new(wdispatch, NULL, 1, ref);
+	d->caps[0].p = inner;
+	CHECK_EQ_INT(wserver(d, 2, &port, err, sizeof err), 0);
+	CHECK(strstr(err, "can't run on several threads") && strstr(err, "a closure the run time made"));
+	CHECK(d->h.rc != AK_RC_IMMORTAL && inner->h.rc != AK_RC_IMMORTAL);
+	ak_release(d);
+	// A var closures change (its box).
+	ak_box *box = ak_box_new(AK_K_INT, (ak_val){.i = 1});
+	box->h.flags = 1;
+	d = ak_closure_new(wdispatch, NULL, 1, ref);
+	d->caps[0].p = box;
+	CHECK_EQ_INT(wserver(d, 2, &port, err, sizeof err), 0);
+	CHECK(strstr(err, "a var it changes"));
+	ak_release(d);
+	// One worker: the main thread's, nothing checked or frozen.
+	d = ak_closure_new(wdispatch, NULL, 1, ref);
+	d->caps[0].p = ak_closure_new(other_invoke, NULL, 0, NULL);
+	int64_t h = wserver(d, 1, &port, err, sizeof err);
+	CHECK(port > 0 && d->h.rc != AK_RC_IMMORTAL);
+	close_server(h, 0);
+	ak_release(d);
 	ak_buf_free(&seen_remote);
 }
 

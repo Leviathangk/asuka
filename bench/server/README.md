@@ -177,13 +177,12 @@ request, however many cores served it.
   1.5× its p50: the tightest tails after Zig's on four cores. On one
   core its p99 is the lowest of the five on user, create and health
   (about half Zig's), and level with Zig's in the mix.
-- **Asuka doesn't scale past about two cores.** platform/http has one
-  thread that accepts, reads and writes, and runs every handler on the
-  main thread (sdk/http/server.asuka, core/src/std/httpserver.c). Given
-  four cores it uses 1.2–1.8. Go uses all four and beats it on the
-  light endpoints (health, user, create: 1.6–1.9×). On the mix and the
-  list, Asuka's cheaper requests still put it ahead of Go (1.8× and
-  2.0×).
+- **Asuka didn't scale past about two cores** in this run.
+  platform/http had one thread that accepted, read and wrote, and ran
+  every handler on the main thread. Given four cores it used 1.2–1.8,
+  and Go, using all four, beat it on the light endpoints (health, user,
+  create: 1.6–1.9×). `http.serve(workers:)` (rfcs/0020) runs it on a
+  loop per core since: see [Workers](#workers-rfcs0020) below.
 - **Bun is fast on one core, and stays there.** Bun.serve runs
   JavaScript on one thread, so it never used more than 0.87 of the four
   cores, and its numbers are the same on one core and four. Per request
@@ -208,6 +207,54 @@ request, however many cores served it.
   guess is that one or both of these is where the time goes, but
   `perf` wasn't available to confirm it. Using the platform's default
   limits (32 handlers) instead of 64 made no difference.
+
+## Workers (rfcs/0020)
+
+The server now runs `workers: os.cores()` (`WORKERS=n` overrides it):
+one event loop per core, each accepting its own connections (Linux's
+`SO_REUSEPORT`), reading them, running their handlers and writing the
+replies on its own thread. The one-loop server also got cheaper: the
+I/O thread's posts batched per turn, epoll, and a program on the
+core's own loop rather than GLib's. Asuka alone, measured again as
+above (the same machine and settings, three runs, the median; all 36
+runs without errors, each cell's runs within 5.5%); before is the
+tables above:
+
+### Four cores
+
+| scenario | req/s | before | p50 | p99 | cores busy | CPU µs/req | peak RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **mix** | 299,613 | 127,332 | 181 µs | 685 µs | 3.22 | 10.7 | 20 MB |
+| user | 500,769 | 192,831 | 109 µs | 335 µs | 2.96 | 5.9 | 20 MB |
+| list | 202,191 | 70,103 | 269 µs | 716 µs | 3.48 | 17.2 | 20 MB |
+| create | 481,370 | 184,443 | 114 µs | 339 µs | 3.03 | 6.3 | 20 MB |
+| page | 258,225 | 91,914 | 214 µs | 704 µs | 3.31 | 12.8 | 20 MB |
+| health | 559,575 | 193,775 | 97 µs | 350 µs | 2.82 | 5.0 | 20 MB |
+
+### One core
+
+| scenario | req/s | before | p50 | p99 | cores busy | CPU µs/req | peak RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **mix** | 67,317 | 59,128 | 1.03 ms | 1.47 ms | 0.88 | 13.0 | 12 MB |
+| user | 132,757 | 119,424 | 472 µs | 646 µs | 0.79 | 5.9 | 12 MB |
+| list | 41,499 | 36,291 | 1.57 ms | 2.68 ms | 0.92 | 22.1 | 12 MB |
+| create | 127,622 | 114,830 | 493 µs | 687 µs | 0.79 | 6.2 | 12 MB |
+| page | 52,495 | 46,128 | 1.22 ms | 2.09 ms | 0.90 | 17.2 | 12 MB |
+| health | 152,658 | 134,768 | 413 µs | 547 µs | 0.76 | 5.0 | 12 MB |
+
+- **2.4–2.9× on four cores.** Asuka uses 2.8–3.5 of them and answers
+  more than Go on every endpoint (4.2× in the mix, 1.5× on health) and
+  than Bun (3× in the mix); health's 560k is level with Zig's 551k,
+  user and create within 3% of Zig's. Zig still leads in the mix
+  (1.3×), on the list (1.4×) and on the page (2×): what's left is the
+  work, JSON and the template.
+- **A request costs less**: 10.7 µs in the mix against 13.9, with no
+  handoff between two threads; tails stay tight (p99 under 0.75 ms on
+  every endpoint, 3–4× the p50).
+- **On one core, 11–14% faster** (one loop, as `os.cores()` is 1
+  there): health's 153k is level with Bun's, the best of the five.
+- **Memory**: 20 MB on four cores (four loops' heaps and stacks), 12
+  MB on one, where no GLib is loaded any more.
 
 ## Asuka's memory: two fixes
 

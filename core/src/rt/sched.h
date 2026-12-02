@@ -1,7 +1,13 @@
-// sched.h: futures, the main thread's queues and timers: what async code
-// (the VM's tasks, compiled C, native calls) waits on and resumes from.
+// sched.h: futures, a loop's queues and timers: what async code (the
+// VM's tasks, compiled C, native calls) waits on and resumes from.
 //
-// Three queues run on the main thread:
+// A loop (ak_loop) is a thread's: the main thread's, which every app and
+// program has, and a server's with workers (rfcs/0020), each on a thread
+// of its own. What follows works on the current loop: the thread's own,
+// or, on a thread that runs no loop (spawn's workers, a server's I/O
+// thread), the main thread's.
+//
+// Three queues run on a loop's thread:
 //   - ready: callbacks to run soon, in order (a future's waiters, tasks
 //     to resume). ak_sched_run drains it; the UI runtime calls it after
 //     each event and posted callback, before it flushes.
@@ -16,14 +22,56 @@
 
 typedef void (*ak_cb)(void *ctx);
 
-// ak_ready queues cb to run on the main thread at the next ak_sched_run.
+typedef struct ak_loop ak_loop;
+
+// ak_loop_current is the thread's loop: its own, or the main thread's.
+ak_loop *ak_loop_current(void);
+ak_loop *ak_loop_main(void);
+bool ak_loop_is_main(const ak_loop *l);
+// ak_loop_new makes a loop for a thread to run (ak_loop_enter); freed,
+// once nothing posts to it, by ak_loop_free.
+ak_loop *ak_loop_new(void);
+void ak_loop_free(ak_loop *l);
+// ak_loop_enter makes l the calling thread's loop, and gives the one it
+// had (NULL: back to the main's).
+ak_loop *ak_loop_enter(ak_loop *l);
+// ak_loop_post queues cb to run on l's thread. Any thread.
+void ak_loop_post(ak_loop *l, ak_cb cb, void *ctx);
+// ak_loop_set_wake sets what asks l's thread to run what's posted to it
+// (ak_sched_run_posted, there). Any thread may call wake.
+void ak_loop_set_wake(ak_loop *l, void (*wake)(void *ctx), void *ctx);
+void ak_loop_wake(ak_loop *l);
+bool ak_loop_has_posted(ak_loop *l);
+// Work on other threads that will post to l holds it (ak_sched_hold,
+// for the current loop's): a loop's thread ends only once nothing does.
+void ak_loop_hold(ak_loop *l);
+void ak_loop_unhold(ak_loop *l);
+bool ak_loop_held(ak_loop *l);
+// A loop other than the main's runs its own timers: its thread waits
+// at most until ak_loop_next_timer's time, then ak_loop_run_timers.
+bool ak_loop_next_timer(ak_loop *l, int64_t *at);
+bool ak_loop_has_timers(ak_loop *l);
+void ak_loop_run_timers(ak_loop *l);
+// A loop's slots: a module's state that's each loop's own (platform/net's
+// sockets, a server's), made as the loop first needs it and let go with
+// the loop (ak_loop_free calls drop). The main loop's modules keep theirs
+// in their own statics.
+enum { AK_LOOP_NET, AK_LOOP_COMMAND, AK_LOOP_HTTP, AK_LOOP_NSLOTS };
+void *ak_loop_slot(ak_loop *l, int key);
+void ak_loop_set_slot(ak_loop *l, int key, void *p, void (*drop)(void *p));
+// ak_loop_cancel_trim drops the loop's timer that gives memory back (a
+// loop that's ending, which would otherwise wait for it).
+void ak_loop_cancel_trim(ak_loop *l);
+
+// ak_ready queues cb to run on the loop's thread at its next ak_sched_run.
 void ak_ready(ak_cb cb, void *ctx);
 // ak_sched_run runs ready callbacks until none is left; false when there
 // was nothing to run.
 bool ak_sched_run(void);
 bool ak_sched_has_ready(void);
 
-// ak_post queues cb to run on the main thread. Any thread.
+// ak_post queues cb to run on the current loop's thread: the main
+// thread's, from a thread that runs no loop. Any thread.
 void ak_post(ak_cb cb, void *ctx);
 void ak_sched_run_posted(void);
 // Work on other threads that will post back (spawn's jobs, native calls)
@@ -43,7 +91,7 @@ void ak_sched_set_wake(void (*wake)(void));
 // resumed to unwind) runs then, not at the next event.
 void ak_sched_wake(void);
 
-// ak_after runs cb on the main thread after ns nanoseconds; the result
+// ak_after runs cb on the loop's thread after ns nanoseconds; the result
 // cancels it with ak_timer_cancel (a no-op once it ran).
 uint64_t ak_after(int64_t ns, ak_cb cb, void *ctx);
 void ak_timer_cancel(uint64_t id);

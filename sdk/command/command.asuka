@@ -68,17 +68,17 @@ pub struct Output {
   fn ok() -> bool = code == 0
 }
 
-platform fn procSpawn(program: string, args: [string], cwd: string, env: [string], clearEnv: bool, stdin: int, stdout: int, stderr: int) -> int
-platform fn procFailure() -> string
-platform fn procPid(h: int) -> int
-platform async fn procRead(h: int, fd: int) -> bytes?
-platform async fn procReadAll(h: int, fd: int) -> bytes
-platform async fn procWrite(h: int, data: bytes) -> bool
-platform fn procCloseStdin(h: int)
-platform async fn procWait(h: int) -> int
-platform fn procKill(h: int, signal: int)
-platform fn procRelease(h: int)
-platform fn bundledPath(name: string) -> string?
+anythread platform fn procSpawn(program: string, args: [string], cwd: string, env: [string], clearEnv: bool, stdin: int, stdout: int, stderr: int) -> int
+anythread platform fn procFailure() -> string
+anythread platform fn procPid(h: int) -> int
+anythread platform async fn procRead(h: int, fd: int) -> bytes?
+anythread platform async fn procReadAll(h: int, fd: int) -> bytes
+anythread platform async fn procWrite(h: int, data: bytes) -> bool
+anythread platform fn procCloseStdin(h: int)
+anythread platform async fn procWait(h: int) -> int
+anythread platform fn procKill(h: int, signal: int)
+anythread platform fn procRelease(h: int)
+anythread platform fn bundledPath(name: string) -> string?
 
 fn mode(s: Stdio) -> int {
   match s {

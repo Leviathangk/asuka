@@ -926,6 +926,7 @@ func (c *Checker) funcCallPre(e *syntax.CallExpr, f *Function, recv syntax.Expr,
 	what := f.name
 	params := f.Sig.Params
 	args := c.matchArgs(e, params, what)
+	c.noteLoopCall(e, f, args)
 	c.trailingClosure(e, params, args)
 	s := Subst{}
 	for k, v := range pre {
@@ -1105,6 +1106,25 @@ func (c *Checker) ifaceCovers(method func(string) *IfaceMethod, field func(strin
 
 // ifaceMethod is an interface's method, its signature read with the
 // interface's type arguments, and its number (from 1).
+// takesCallback reports whether a platform interface's method takes a
+// function: the host calls it on the main thread, so a server's loop
+// can't give it one (its other calls are run there for the loop).
+func takesCallback(sig *Signature) bool {
+	if sig == nil {
+		return false
+	}
+	for _, p := range sig.Params {
+		t := p.Type
+		if o, ok := t.(*Optional); ok {
+			t = o.Elem
+		}
+		if _, ok := t.(*FuncType); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func ifaceMethod(n *Named, name string) (*IfaceMethod, int) {
 	if n.Obj.Iface == nil {
 		return nil, 0
@@ -1484,6 +1504,7 @@ func (c *Checker) methodCall1(e *syntax.CallExpr, fn *syntax.MemberExpr, xt Type
 					if c.ctx != nil {
 						c.ctx.readsState = true
 					}
+					c.noteMain(fn, "calls %s.%s, a store's", n.Obj.name, name)
 					return c.funcCall(e, m.Fn, fn.X, xt, want)
 				}
 				t := c.valueMember(fn, xt, name)
@@ -1499,6 +1520,9 @@ func (c *Checker) methodCall1(e *syntax.CallExpr, fn *syntax.MemberExpr, xt Type
 				kind := CallIface
 				if n.Obj.Native {
 					kind = CallNative
+					if takesCallback(m.Sig) {
+						c.noteHost(e, "calls %s.%s, which gives the platform a callback, the main thread's", n.Obj.name, name)
+					}
 				}
 				return c.ifaceMethodCall(e, fn, xt, m, kind, i)
 			}

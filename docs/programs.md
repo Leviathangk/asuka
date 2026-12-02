@@ -1003,7 +1003,8 @@ $ curl localhost:8080/notes/1
   so it may await what any task does (a database, `http.get`, another
   program) while the others go on. Reading and parsing requests and
   writing replies happen on the server's own thread; many connections
-  are served at once, and kept open between requests.
+  are served at once, and kept open between requests. With `workers:`
+  it runs on more threads than these two ([Every core](#every-core-workers)).
 - A `Request` has its `method`, `path` (as sent, escapes kept),
   `rawQuery` and `query(name)`, `headers` by lower-case name and
   `header(name)` in any case, its `body` (read whole first), `text()`
@@ -1063,6 +1064,67 @@ it runs; a web page can't listen (`ServerError.unsupported`).
 A handler is a function, so a test calls it, or the router, with a
 `Request`, no socket between: `let r = try await
 api.handle(http.Request(method: "GET", path: "/notes/1"))`.
+
+### Every core: workers
+
+One server uses about two cores: its thread reads and writes, the main
+thread runs the handlers. With `workers: n` it runs on n threads, each
+an event loop of its own that accepts connections, reads their
+requests, runs their handlers and writes their replies, as Go's and
+actix-web's servers do; a connection stays on the thread that accepted
+it. `os.cores()` is how many cores the program may run on.
+
+```asuka check
+import platform/http
+import platform/os
+
+struct User {
+  id: int
+  name: string
+}
+
+async fn main() throws {
+  let users = [User(id: 1, name: "Ann"), User(id: 2, name: "Bo")]
+  let api = http.Router()
+    .get("/users/:id", req => {
+      if let u = users.find(u => u.id == req.param("id").toInt()) {
+        return .json(u)
+      }
+      return .text("no such user", status: 404)
+    })
+  let server = try await http.serve(8080, api.handler(), host: "0.0.0.0", workers: os.cores())
+  print("listening on {server.url}")
+  await server.wait()
+}
+```
+
+- The handler runs on every thread, many requests at once, so the
+  compiler checks it as it checks `spawn`'s block
+  ([spawn-captures-state](errors/spawn-captures-state.md)): it may use
+  values and what computes with them, not state, a store, a file's
+  `var`, a `var` something changes, or a platform function that's the
+  main thread's. The notes service above, whose handlers add to
+  `notes`, can't have workers: its notes belong in a database.
+- What it captures is shared by the threads, read-only: `serve` makes it
+  immortal once (no count is kept), so no thread copies it per request.
+  A handler that changes a value it captured changes its own copy,
+  which no other request sees.
+- What the threads share, they share outside the program: a database
+  (platform/sqlite's calls are safe from any thread), a worker, a cache
+  server. A platform object's methods run on the main thread (the
+  handler waits for them); one that takes a callback can't be called
+  from a handler with workers.
+- On Linux each thread has its own socket at the port, and the system
+  spreads the connections between them (`SO_REUSEPORT`); elsewhere the
+  threads take turns at one.
+- `onError`, `close` and `wait` work as they do with one thread:
+  `close` stops every thread, and `onError` is called on the thread
+  that failed. A handler that can't be shared (a closure the compiler
+  didn't see, from C) is `ServerError.workers`.
+
+In bench/server's API, four threads on four cores answered 2.4 times
+the requests one server did in its mix, 2.8 times on its HTML page,
+and 2.9 times on its list and on health (560,000 a second).
 
 ## Other protocols: platform/net
 

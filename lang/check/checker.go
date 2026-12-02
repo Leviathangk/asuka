@@ -92,6 +92,8 @@ type Checker struct {
 	inDefer    int
 	free       map[*TypeParam]bool
 	spawns     []*FuncCtx
+	loopCalls  []*loopCall           // http.serve with workers: their closures, checked in finalize (threads.go)
+	localInits map[*Var]syntax.Expr // locals' initializers, as threads.go finds them
 	effects    []effectCheck     // whose writes finalize checks
 	viewFors   []*syntax.ForStmt // in views, without a key: finalize checks their items are constant
 	errT       *TypeName         // Error

@@ -1195,7 +1195,7 @@ static void wake_waiters(void *ctx) {
 // one): what waits reads them again. Any thread.
 static void changed(void) {
 	version++;
-	ak_post(wake_waiters, NULL);
+	ak_loop_post(ak_loop_main(), wake_waiters, NULL);
 }
 
 void asuka_crash_notify(void) { changed(); }

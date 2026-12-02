@@ -668,7 +668,7 @@ void ak_dns_lookup(const char *name, int type, ak_dns_result *r) {
 	int fd = nquery(0, name, 1, type, 0);  // NETWORK_UNSPECIFIED: the default network's resolver
 	if (fd < 0) {
 		r->err = AK_NE_LOOKUP;
-		ak_dns_why(r, "%s", strerror(-fd));
+		ak_dns_why(r, "%s", ak_strerror(-fd, (char[128]){0}, 128));
 		return;
 	}
 	struct pollfd p = {.fd = fd, .events = POLLIN};
@@ -686,7 +686,7 @@ void ak_dns_lookup(const char *name, int type, ak_dns_result *r) {
 	int n = nresult(fd, &rcode, ans, 65536);
 	if (n < 0) {
 		r->err = AK_NE_LOOKUP;
-		ak_dns_why(r, "%s", strerror(-n));
+		ak_dns_why(r, "%s", ak_strerror(-n, (char[128]){0}, 128));
 	} else {
 		bool trunc;
 		if (!ak_dns_parse(ans, (size_t)n, -1, name, type, r, &trunc)) {

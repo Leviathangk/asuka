@@ -723,7 +723,7 @@ $ curl localhost:8080/notes/1
 ```
 
 - `http.serve(port, handler, host:, limits:, onError:)` 在 `port` 上监听（传 0 时由系统挑一个端口，实际端口见 `server.port`），开始监听后返回 `Server`。`host` 默认是 `127.0.0.1`，只有本机的客户端能连上。`"0.0.0.0"` 接受所有 IPv4 网卡上的连接（容器、其他机器），`"::"` 还包括 IPv6。无法监听的地址（比如端口已被占用）会抛出 `ServerError.listen`。
-- 每个请求的处理函数都在主线程上作为一个独立的 task 运行，所以它可以 await 任何 task 能等的东西（数据库、`http.get`、其他程序），其他请求同时照常处理。读取和解析请求、写出回复都在服务器自己的线程上完成；它能同时服务很多连接，请求之间连接保持打开。
+- 每个请求的处理函数都在主线程上作为一个独立的 task 运行，所以它可以 await 任何 task 能等的东西（数据库、`http.get`、其他程序），其他请求同时照常处理。读取和解析请求、写出回复都在服务器自己的线程上完成；它能同时服务很多连接，请求之间连接保持打开。传入 `workers:` 后，它会用上这两个线程之外的更多线程（见[用满每个核心：workers](#用满每个核心workers)）。
 - `Request` 有 `method`、`path`（按客户端发来的原样，保留转义）、`rawQuery` 和 `query(name)`、按小写名字存放的 `headers` 和不区分大小写的 `header(name)`、`body`（会先完整读入）、`text()` 和 `json<T>()`、客户端地址 `remote`，以及路由匹配到的 `params`（`param(name)`）。
 - `Reply` 用 `.text`、`.json`、`.html`、`.data`、`.redirect` 创建，或者直接写 `Reply(status: 204)`；头部的值如果有多行，每行作为一个单独的头部发送（比如多个 Set-Cookie）。`.stream(body)` 边生成边分块发送响应体，`.events(stream)` 发送服务器发送事件，`http.events` 和浏览器的 EventSource 都能读；发送过程中客户端断开，处理函数会被取消。
 - 路由的模式由普通文本、`:name`（一段）和 `*name`（路径的剩余部分）组成。路由按添加顺序依次尝试；没有路由匹配的路径返回 404，路径匹配但方法不对的返回 405（带 `Allow`），GET 路由也会响应 HEAD。
@@ -749,6 +749,42 @@ async fn main() throws {
 也可以把 TLS 交给反向代理（Caddy、nginx），证书由它自己续期：它通过 HTTP 把请求转给监听在 `127.0.0.1` 上的服务器，客户端地址放在 `X-Forwarded-For` 里。桌面应用也可以用同样的方式在一个 task 里提供本地 API，手机应用在运行期间也可以；网页不能监听（`ServerError.unsupported`）。
 
 处理函数就是一个函数，所以测试可以直接用一个 `Request` 调用它或者路由，中间不经过 socket：`let r = try await api.handle(http.Request(method: "GET", path: "/notes/1"))`。
+
+### 用满每个核心：workers
+
+一个服务器大约只能用上两个核心：服务器线程负责读写，主线程运行处理函数。传入 `workers: n` 后，它会在 n 个线程上运行，每个线程都有自己的事件循环，自己接受连接、读取请求、运行处理函数、写出回复，和 Go、actix-web 的服务器一样；一个连接从接受到关闭都留在同一个线程上。`os.cores()` 返回程序能使用的核心数。
+
+```asuka check
+import platform/http
+import platform/os
+
+struct User {
+  id: int
+  name: string
+}
+
+async fn main() throws {
+  let users = [User(id: 1, name: "Ann"), User(id: 2, name: "Bo")]
+  let api = http.Router()
+    .get("/users/:id", req => {
+      if let u = users.find(u => u.id == req.param("id").toInt()) {
+        return .json(u)
+      }
+      return .text("no such user", status: 404)
+    })
+  let server = try await http.serve(8080, api.handler(), host: "0.0.0.0", workers: os.cores())
+  print("listening on {server.url}")
+  await server.wait()
+}
+```
+
+- 处理函数会在每个线程上运行，同时处理许多请求，所以编译器会像检查 `spawn` 的代码块那样检查它（见 [spawn-captures-state](errors/spawn-captures-state.md)）：它可以使用值以及用值计算的代码，但不能使用 state、store、文件级的 `var`、会被修改的 `var`，也不能调用属于主线程的平台函数。上面的笔记服务的处理函数会往 `notes` 里添加内容，所以不能用 workers：这些笔记应该放进数据库。
+- 处理函数捕获的值由所有线程共享，而且只读：`serve` 会把它们一次性设为永久对象（不再计数），这样每个请求都不用复制。处理函数修改捕获的值时，改的是自己的副本，其他请求看不到。
+- 线程之间要共享的东西放在程序之外：数据库（platform/sqlite 的调用在任何线程上都安全）、worker、缓存服务器。平台对象的方法在主线程上运行（处理函数会等它返回）；接收回调的方法不能在带 workers 的处理函数里调用。
+- 在 Linux 上，每个线程都有自己监听该端口的 socket，由系统把连接分给它们（`SO_REUSEPORT`）；在其他系统上，这些线程轮流从同一个 socket 接受连接。
+- `onError`、`close` 和 `wait` 的用法和单线程时一样：`close` 会停掉所有线程，`onError` 在出错的那个线程上调用。无法共享的处理函数（编译器没检查过的闭包，比如来自 C 的）会抛出 `ServerError.workers`。
+
+在 bench/server 的 API 上，四个核心上的四个线程处理的请求数是单个服务器的：混合负载下 2.4 倍，HTML 页面上 2.8 倍，列表和 health 上 2.9 倍（每秒 560,000 个）。
 
 ## 其他协议：platform/net
 

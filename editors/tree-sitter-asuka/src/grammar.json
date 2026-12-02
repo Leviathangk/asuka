@@ -278,6 +278,10 @@
             {
               "type": "STRING",
               "value": "pure"
+            },
+            {
+              "type": "STRING",
+              "value": "anythread"
             }
           ]
         },
@@ -1958,6 +1962,35 @@
                             },
                             "named": false,
                             "value": "pure platform"
+                          },
+                          {
+                            "type": "ALIAS",
+                            "content": {
+                              "type": "TOKEN",
+                              "content": {
+                                "type": "PREC",
+                                "value": 1,
+                                "content": {
+                                  "type": "SEQ",
+                                  "members": [
+                                    {
+                                      "type": "STRING",
+                                      "value": "anythread"
+                                    },
+                                    {
+                                      "type": "PATTERN",
+                                      "value": "[ \\t]+"
+                                    },
+                                    {
+                                      "type": "STRING",
+                                      "value": "platform"
+                                    }
+                                  ]
+                                }
+                              }
+                            },
+                            "named": false,
+                            "value": "anythread platform"
                           }
                         ]
                       },

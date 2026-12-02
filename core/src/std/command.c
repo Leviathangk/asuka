@@ -34,6 +34,8 @@
 #include "rt/sched.h"
 #include "base/thread.h"
 
+#include <stdatomic.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -113,7 +115,8 @@ typedef int fd_t;
 #define NO_FD (-1)
 #endif
 
-// A child: main thread only, but for what a job copies to its thread.
+// A child: its loop's only (the main thread's, or a server's loop's:
+// rfcs/0020), but for what a job copies to its thread.
 typedef struct {
 	int64_t handle;
 	int64_t pid;
@@ -127,12 +130,34 @@ typedef struct {
 	int jobs;  // jobs in flight: the entry stays until they've posted
 } proc;
 
-static AK_VEC(proc *) procs;
-static int64_t next_handle = 1;
+typedef AK_VEC(proc *) procvec;
+
+// Each loop's children: the main thread's, and each server's loop's.
+static procvec main_procs;
+static _Atomic int64_t next_handle = 1;
+
+static void procs_drop(void *p) {
+	procvec *v = p;
+	ak_vec_free(v);
+	ak_free(v);
+}
+
+static procvec *procs_of(void) {
+	ak_loop *l = ak_loop_current();
+	if (ak_loop_is_main(l)) return &main_procs;
+	procvec *v = ak_loop_slot(l, AK_LOOP_COMMAND);
+	if (!v) {
+		v = ak_alloc(sizeof *v);
+		memset(v, 0, sizeof *v);
+		ak_loop_set_slot(l, AK_LOOP_COMMAND, v, procs_drop);
+	}
+	return v;
+}
 
 static proc *find(int64_t h) {
-	for (uint32_t i = 0; i < procs.len; i++)
-		if (procs.data[i]->handle == h) return procs.data[i];
+	procvec *procs = procs_of();
+	for (uint32_t i = 0; i < procs->len; i++)
+		if (procs->data[i]->handle == h) return procs->data[i];
 	return NULL;
 }
 
@@ -155,9 +180,10 @@ static void forget(proc *p) {
 #if defined(_WIN32)
 	if (p->process) CloseHandle(p->process);
 #endif
-	for (uint32_t i = 0; i < procs.len; i++) {
-		if (procs.data[i] == p) {
-			procs.data[i] = procs.data[--procs.len];
+	procvec *procs = procs_of();
+	for (uint32_t i = 0; i < procs->len; i++) {
+		if (procs->data[i] == p) {
+			procs->data[i] = procs->data[--procs->len];
 			break;
 		}
 	}
@@ -403,7 +429,7 @@ static int64_t spawn(proc *p, const ak_str *prog, const ak_arr *argv, const ak_s
 	for (int i = 0; i < 3; i++) {
 		if (modes[i] == 1) {
 			if (pipe(pipes[i]) != 0) {
-				snprintf(failure, sizeof failure, "%s: %s", prog->data, strerror(errno));
+				snprintf(failure, sizeof failure, "%s: %s", prog->data, ak_strerror(errno, (char[128]){0}, 128));
 				rc = -errno;
 				goto done;
 			}
@@ -422,7 +448,7 @@ static int64_t spawn(proc *p, const ak_str *prog, const ak_arr *argv, const ak_s
 	fflush(stderr);
 	pid_t pid = fork();
 	if (pid < 0) {
-		snprintf(failure, sizeof failure, "%s: %s", prog->data, strerror(errno));
+		snprintf(failure, sizeof failure, "%s: %s", prog->data, ak_strerror(errno, (char[128]){0}, 128));
 		rc = -errno;
 		goto done;
 	}
@@ -465,8 +491,8 @@ static int64_t spawn(proc *p, const ak_str *prog, const ak_arr *argv, const ak_s
 	if (got == sizeof e) {
 		int st;
 		waitpid(pid, &st, 0);
-		if (e & 0x10000) snprintf(failure, sizeof failure, "%s: no directory %s (%s)", prog->data, cwd->data, strerror(e & 0xffff));
-		else snprintf(failure, sizeof failure, "%s: %s", prog->data, strerror(e));
+		if (e & 0x10000) snprintf(failure, sizeof failure, "%s: no directory %s (%s)", prog->data, cwd->data, ak_strerror(e & 0xffff, (char[128]){0}, 128));
+		else snprintf(failure, sizeof failure, "%s: %s", prog->data, ak_strerror(e, (char[128]){0}, 128));
 		rc = -(e & 0xffff);
 		goto done;
 	}
@@ -501,8 +527,8 @@ static ak_val spawn_fn(ak_val *args, uint32_t n) {
 		ak_free(p);
 		return (ak_val){.i = rc == -ENOENT ? -2 : -3};  // not found, or it can't start
 	}
-	p->handle = next_handle++;
-	ak_vec_push(&procs, p);
+	p->handle = atomic_fetch_add(&next_handle, 1);
+	ak_vec_push(procs_of(), p);
 	return (ak_val){.i = p->handle};
 }
 
@@ -526,6 +552,7 @@ typedef struct {
 	HANDLE process;
 #endif
 	ak_future *fut;
+	ak_loop *loop;  // the caller's, which it's posted back to
 	uint8_t *data;  // a write's bytes, a read's
 	size_t len;
 	bool ok;
@@ -671,7 +698,7 @@ static void run_job(void *ctx) {
 		break;
 	}
 	}
-	ak_post(job_done, j);
+	ak_loop_post(j->loop, job_done, j);
 }
 
 static void kill_proc(proc *p, int sig) {
@@ -703,6 +730,7 @@ static ak_val start_job(job *j) {
 	}
 	proc *p = find(j->handle);
 	if (p) p->jobs++;
+	j->loop = ak_loop_current();
 	ak_sched_hold();
 	if (!ak_thread_start(run_job, j)) run_job(j);
 	return out;

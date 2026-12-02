@@ -274,7 +274,7 @@ func docOnly(t syntax.Trivia) syntax.Trivia {
 // (errs: the types' names).
 func funcCode(f *syntax.FuncDecl, errs []string) string {
 	c := *f
-	c.Body, c.Value, c.Native, c.Pure, c.Pub, c.Trivia = nil, nil, syntax.NoPos, syntax.NoPos, syntax.NoPos, syntax.Trivia{}
+	c.Body, c.Value, c.Native, c.Pure, c.AnyThread, c.Pub, c.Trivia = nil, nil, syntax.NoPos, syntax.NoPos, syntax.NoPos, syntax.NoPos, syntax.Trivia{}
 	if c.Throws.IsValid() && len(c.ThrowsTypes) == 0 {
 		for _, e := range errs {
 			c.ThrowsTypes = append(c.ThrowsTypes, &syntax.NamedType{Path: namePath(e)})

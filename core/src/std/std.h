@@ -60,6 +60,10 @@ extern const ak_lib_entry *const ak_std_libs[];
 // ak_os_random fills p with n bytes of the system's randomness (any
 // thread); false if the system gave none.
 bool ak_os_random(void *p, size_t n);
+// ak_cores is how many cores the process may run on: its affinity's
+// (Linux's sched_getaffinity, Windows' affinity mask), else the online
+// ones; 1 on the web.
+int ak_cores(void);
 
 // An array of strings (the elements' flag set, so arrays compare them).
 ak_arr *ak_str_arr(uint32_t cap);

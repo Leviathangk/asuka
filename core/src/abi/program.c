@@ -33,6 +33,7 @@ static struct {
 	ak_cond cond;
 	bool woken;
 	bool own_loop;  // the core's loop runs: the end returns from it, not exit()
+	bool handoff;   // the host's loop is to run it (asuka_program_handoff)
 	void (*host_post)(void);
 	bool ended;
 	int code;
@@ -47,8 +48,9 @@ static void wake(void) {
 	ak_mutex_lock(&P.mu);
 	P.woken = true;
 	ak_cond_signal(&P.cond);
+	void (*post)(void) = P.host_post;
 	ak_mutex_unlock(&P.mu);
-	if (P.host_post) P.host_post();
+	if (post) post();
 }
 
 // print_frames writes a trace's lines, indented, its files relative to
@@ -252,9 +254,18 @@ int ak_program_loop(void) {
 		while (ak_sched_run()) {
 		}
 		if (P.ended) break;
+		ak_mutex_lock(&P.mu);
+		bool handoff = P.handoff;
+		ak_mutex_unlock(&P.mu);
+		if (handoff) {
+			// The host's loop runs it from here: as main ends, the
+			// process exits.
+			P.own_loop = false;
+			return -1;
+		}
 		ak_stdio_flush_all();  // idle: what's written so far goes out
 		ak_mutex_lock(&P.mu);
-		while (!P.woken) ak_cond_wait(&P.cond, &P.mu);
+		while (!P.woken && !P.handoff) ak_cond_wait(&P.cond, &P.mu);
 		P.woken = false;
 		ak_mutex_unlock(&P.mu);
 	}
@@ -286,6 +297,15 @@ int asuka_program_main(int argc, char **argv, asuka_host_callbacks *callbacks) {
 	int code = ak_program_start(m, argc, argv, callbacks);
 	if (code >= 0) return code;
 	return ak_program_loop();
+}
+
+void asuka_program_handoff(void (*post)(void)) {
+	ak_mutex_lock(&P.mu);
+	P.host_post = post;
+	P.handoff = true;
+	P.woken = true;
+	ak_cond_signal(&P.cond);
+	ak_mutex_unlock(&P.mu);
 }
 
 int asuka_program_start(int argc, char **argv, asuka_host_callbacks *callbacks) {

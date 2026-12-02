@@ -483,6 +483,11 @@ type FuncCtx struct {
 	// calls with try, and the catch regions open in it as it's checked.
 	errs       errSrc
 	errRegions []*errRegion
+	// main: its own first use of what's the main thread's (threads.go);
+	// mainOnly: it reaches one, itself, through a call or a closure it
+	// makes, known once the program is checked.
+	main     *mainUse
+	mainOnly bool
 	// loose: a lambda whose result may yet be the optional of Result,
 	// which its call's arguments say (inferArgs); its values wait there.
 	loose *looseLambda
@@ -500,6 +505,13 @@ func (c *FuncCtx) awaited(pos syntax.Pos) {
 // a memo, or calls what may (a closure, an interface's method): known
 // once the program is checked.
 func (c *FuncCtx) ReadsState() bool { return c.readsState }
+
+// MainOnly reports whether the body reaches what's the main thread's
+// (state, a file's var, a view, a platform fn of the main thread's),
+// itself, through what it calls or a closure it makes (rfcs/0020): a
+// server's loops refuse a handler made of one. Known once the program
+// is checked.
+func (c *FuncCtx) MainOnly() bool { return c.mainOnly }
 
 // IsClosure reports whether the lowering makes the body a closure.
 func (c *FuncCtx) IsClosure() bool {

@@ -122,8 +122,10 @@ static void cb_free(void *ctx) {
 static void cb_unref(ak_ffi_cb *cb) {
 	if (atomic_fetch_sub(&cb->refs, 1) != 1) return;
 	// Its closure and owner are its thread's.
+	// One made on another thread is the main thread's: one a spawn or a
+	// server's loop made is valid during its call only, so let go there.
 	if (ak_thread_id() == cb->tid) cb_free(cb);
-	else ak_post(cb_free, cb);
+	else ak_loop_post(ak_loop_main(), cb_free, cb);
 }
 
 void ak_ffi_cb_done(ak_ffi_cb *cb) {
@@ -204,6 +206,6 @@ ak_val ak_ffi_cb_call(void *ctx, ak_val *args, const uint8_t *kinds, uint32_t n,
 	p->kinds = kinds;
 	p->rk = rk;
 	for (uint32_t i = 0; i < n; i++) p->args[i] = args[i];
-	ak_post(deliver, p);
+	ak_loop_post(ak_loop_main(), deliver, p);
 	return (ak_val){0};
 }

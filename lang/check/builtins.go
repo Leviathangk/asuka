@@ -459,6 +459,7 @@ func (c *Checker) builtinCall(e *syntax.CallExpr, b *Builtin, want Type) Type {
 		if c.ctx != nil {
 			c.ctx.readsState = true
 		}
+		c.noteMain(e, "reads environment(), the main thread's")
 	case BSet:
 		// Set(xs): xs's distinct elements; Set<T>(): none.
 		args := positional(-1, "")

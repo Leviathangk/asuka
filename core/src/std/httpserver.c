@@ -5,16 +5,28 @@
 // Each server has a thread of its own, which listens, accepts, reads
 // and parses requests and writes replies, all its sockets non-blocking
 // in one poll() loop (WSAPoll on Windows). The main thread never touches
-// a socket: a request read whole (its head, then its body, to the
-// limits) is posted to it, where it runs the server's dispatch closure
-// (platform/http's, which calls the app's handler) as a task of its own,
-// owned by the server; the reply goes back as bytes the thread writes.
-// One request is answered at a time on a connection: the next one
-// (pipelined, or after a keep-alive) is read once the last reply is
-// written. A client that goes away while its reply streams cancels the
-// handler's task.
+// a socket: the requests read whole in a turn (each its head, then its
+// body, to the limits) are posted to it together, where each runs the
+// server's dispatch closure (platform/http's, which calls the app's
+// handler) as a task of its own, owned by the server; the reply goes
+// back as bytes the thread writes, the replies made before it next
+// looks taken at once. One request is answered at a time on a
+// connection: the next one (pipelined, or after a keep-alive) is read
+// once the last reply is written. A client that goes away while its
+// reply streams cancels the handler's task.
 //
-//	http.srvOpen(dispatch, host, port, limits, tls) -> int    a server's handle; 0 where none can listen
+// With workers (rfcs/0020), a server has that many loops, each a thread
+// that does the same I/O and runs the handlers itself: its own
+// scheduler (an ak_loop), signal graph and owner, the requests it reads
+// made ready on it, its replies written by it, with no other thread in
+// between. Each loop has its own listening socket where the system
+// spreads connections between them (SO_REUSEPORT on Linux), else they
+// share one; a connection is its loop's from accept to close. The
+// dispatch closure, checked and frozen (ak_share) as serve starts, is
+// every loop's. The main thread holds the group: it starts the loops,
+// tells them to close, and answers close and wait once all have ended.
+//
+//	http.srvOpen(dispatch, host, port, limits, tls, workers) -> int    a server's handle; 0 where none can listen; throws when the dispatch can't be shared by workers
 //	http.srvListen(h) -> Task<string>        "" once it listens, else why it can't
 //	http.srvPort(h) -> int                   the port it listens at
 //	http.srvClose(h, graceMs) -> Task<void>  it stops: once everything has
@@ -53,6 +65,7 @@
 #include "vm/vm.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -580,6 +593,10 @@ typedef struct {
 	ak_tls *tls;
 	bool tls_open;
 	int twant;
+	// What its thread's poller watches it for, and whether that's to be
+	// looked at again this turn (it's on the thread's dirty list).
+	uint8_t watched;
+	bool dirty;
 } conn;
 
 enum { CMD_OUT, CMD_CLOSE, CMD_ABORT };
@@ -594,9 +611,16 @@ typedef struct cmd {
 	unsigned flags;
 } cmd;
 
+typedef struct msg msg;
+typedef struct wl wl;
+
+// The tokens a thread's poller's events carry: its waker's, its
+// listener's, and each connection's, by its slot.
+enum { TOK_WAKE, TOK_LISTEN, TOK_CONN };
+
 typedef struct {
 	// Set before the thread starts.
-	srv *s;  // the main thread's, posted back (never read here)
+	srv *s;  // the main thread's (a loop's: its own), posted back (never read here)
 	int64_t handle;
 	char *host;
 	int port;
@@ -620,25 +644,87 @@ typedef struct {
 	bool closing;
 	int64_t accept_pause;  // ns: accepting again after running out of descriptors
 	ak_http_field fields[MAX_FIELDS];
+	// What tells the thread which sockets are ready (sock.h), and what
+	// it watches the waker and the listener for.
+	ak_poller *poller;
+	uint8_t wake_watched, listen_watched;
+	// The connections something happened to this turn (their slots):
+	// what they're watched for, and when they time out, looked at
+	// before the thread waits. The rest wait as they were.
+	AK_VEC(uint32_t) dirty;
+	// TLS connections whose sessions hold what they've read: read again
+	// without waiting.
+	AK_VEC(uint32_t) again;
+	// ns: when the soonest of the connections' waits may end (0: none):
+	// the thread looks at every connection's then, not at every turn.
+	int64_t next_sweep;
+	// A server's loop's (with workers): its thread runs the loop as well,
+	// its messages made ready there, its commands its own.
+	wl *w;
+	// The loop its server's on (the main thread's, or a loop's whose
+	// handler served): where its thread posts, and what its connections
+	// hold.
+	ak_loop *home;
+	bool reuseport;        // its socket bound with SO_REUSEPORT, beside the other loops'
+	bool shared_listener;  // the group's one socket: the main thread closes it
+	bool done_sent;        // M_DONE made ready
+	// Its thread's (without workers): the turn's messages, posted at its
+	// end as one.
+	AK_VEC(msg *) batch;
 } io;
 
 typedef enum { M_LISTEN, M_REQUEST, M_WROTE, M_GONE, M_DONE } msg_kind;
 
-typedef struct {
+struct msg {
 	msg_kind kind;
 	srv *s;
 	int64_t id;
 	int port;
 	char *error;
 	ireq *req;
-} msg;
+};
 
 static void on_msg(void *p);
 
+// post hands the server a message: a loop's makes it ready there; the
+// thread's goes with the turn's others (post_batch).
 static void post(io *x, msg_kind k, int64_t id, int port, char *error, ireq *r) {
 	msg *m = ak_alloc(sizeof *m);
 	*m = (msg){k, x->s, id, port, error, r};
-	ak_post(on_msg, m);
+	if (x->w) ak_ready(on_msg, m);
+	else ak_vec_push(&x->batch, m);
+}
+
+typedef struct {
+	uint32_t n;
+	msg *m[];
+} mbatch;
+
+static void on_batch(void *p) {
+	mbatch *b = p;
+	for (uint32_t i = 0; i < b->n; i++) on_msg(b->m[i]);
+	ak_free(b);
+}
+
+// post_batch posts the turn's messages to the main thread: one post for
+// them all (one lock, at most one wake), in order. last: x's last, after
+// which the main thread may let x go: nothing of x is read after it.
+static void post_batch(io *x, bool last) {
+	uint32_t n = x->batch.len;
+	if (n == 0) return;
+	msg *one = NULL;
+	mbatch *b = NULL;
+	if (n == 1) {
+		one = x->batch.data[0];
+	} else {
+		b = ak_alloc(sizeof *b + sizeof(msg *) * n);
+		b->n = n;
+		memcpy(b->m, x->batch.data, sizeof(msg *) * n);
+	}
+	x->batch.len = 0;
+	if (last || x->batch.cap > 4096) ak_vec_free(&x->batch);
+	if (one) ak_loop_post(x->home, on_msg, one);
+	else ak_loop_post(x->home, on_batch, b);
 }
 
 static char *dup_n(const char *s, size_t n) {
@@ -654,10 +740,19 @@ static void conn_buf_trim(ak_buf *b) {
 	if (b->len == 0 && b->cap > 4 * READ_BODY) ak_buf_free(b);
 }
 
+// touch puts c on the turn's dirty list: what it's watched for, and its
+// deadline, are looked at again before the thread waits.
+static void touch(io *x, conn *c) {
+	if (c->dirty) return;
+	c->dirty = true;
+	ak_vec_push(&x->dirty, c->slot);
+}
+
 static void close_conn(io *x, conn *c) {
 	if (c->state == C_BUSY && c->id) post(x, M_GONE, c->id, 0, NULL, NULL);
 	if (c->id) ak_idmap_del(&x->byid, c->id);
 	if (c->tls) ak_tls_layer->close(c->tls);
+	if (x->poller) ak_poller_forget(x->poller, c->fd, TOK_CONN + c->slot, &c->watched, true);
 	ak_sock_close(c->fd);
 	ak_buf_free(&c->in);
 	ak_buf_free(&c->out);
@@ -667,7 +762,8 @@ static void close_conn(io *x, conn *c) {
 	ak_vec_push(&x->free_slots, c->slot);
 	x->nconns--;
 	ak_free(c);
-	ak_sched_unhold();
+	if (x->w) ak_sched_unhold();  // its own
+	else ak_loop_unhold(x->home);
 }
 
 // linger closes c's writing side once what it has to write is out, then
@@ -1087,9 +1183,10 @@ static void accept_all(io *x, int64_t now) {
 			c->tls = ak_tls_layer->open(x->tls_conf, true, NULL, s, NULL, NULL, err, sizeof err);
 			c->twant = AK_TLS_WANT_READ;
 		}
+		touch(x, c);
 		// An open connection is work that posts back (its requests): a
 		// test's loop waits for it rather than deciding nothing's left.
-		ak_sched_hold();
+		ak_loop_hold(x->home);
 	}
 }
 
@@ -1105,7 +1202,9 @@ static void commands(io *x, int64_t now) {
 		if (k->kind == CMD_CLOSE || k->kind == CMD_ABORT) {
 			x->closing = true;
 			if (x->listener != AK_BAD_SOCK) {
-				ak_sock_close(x->listener);
+				// A shared one stays open: this thread's poller forgets it.
+				if (x->poller) ak_poller_forget(x->poller, x->listener, TOK_LISTEN, &x->listen_watched, false);
+				if (!x->shared_listener) ak_sock_close(x->listener);
 				x->listener = AK_BAD_SOCK;
 			}
 			// Closing: what waits for a request goes now, what answers one
@@ -1114,10 +1213,11 @@ static void commands(io *x, int64_t now) {
 				conn *c = x->slots[i];
 				if (!c) continue;
 				if (k->kind == CMD_ABORT || c->state != C_BUSY) close_conn(x, c);
-				else c->close_after = true;
+				else c->close_after = true;  // its reply's end closes it
 			}
 		} else {
 			conn *c = ak_idmap_get(&x->byid, k->id);
+			if (c) touch(x, c);
 			if (!c || c->state != C_BUSY) {
 				if (k->flags & OUT_NOTIFY) post(x, M_GONE, k->id, 0, NULL, NULL);
 			} else if (k->flags & OUT_ABORT) {
@@ -1174,6 +1274,11 @@ static char *listen_now(io *x) {
 #else
 			AK_UNUSED(one);
 #endif
+#if defined(SO_REUSEPORT) && (defined(__linux__) || defined(__ANDROID__))
+			// A server's loops each bind the port: Linux spreads the
+			// connections between their sockets.
+			if (x->reuseport) setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+#endif
 			if (a->ai_family == AF_INET6) setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&zero, sizeof zero);
 			if (bind(s, a->ai_addr, (socklen_t)a->ai_addrlen) != 0 || listen(s, SOMAXCONN) != 0) {
 				last = ak_sock_err();
@@ -1206,122 +1311,215 @@ static char *listen_now(io *x) {
 	case EADDRNOTAVAIL: why = "the address isn't this computer's"; break;
 	case EACCES:
 	case EPERM: why = "not allowed (a port below 1024 needs privileges)"; break;
-	default: snprintf(other, sizeof other, "%s", strerror(last)); why = other;
+	default: snprintf(other, sizeof other, "%s", ak_strerror(last, (char[128]){0}, 128)); why = other;
 	}
 #endif
 	return dup_n(why, strlen(why));
 }
 
+static void loop_work(wl *w);
+static bool loop_finished(io *x);
+static ak_loop *loop_of(wl *w);
+
+// io_close lets go of x's sockets' state once its connections are
+// closed: its listener (unless the group's), its slots.
+static void io_close(io *x) {
+	if (x->listener != AK_BAD_SOCK) {
+		if (x->poller) ak_poller_forget(x->poller, x->listener, TOK_LISTEN, &x->listen_watched, false);
+		if (!x->shared_listener) ak_sock_close(x->listener);
+	}
+	x->listener = AK_BAD_SOCK;
+	ak_poller_free(x->poller);
+	x->poller = NULL;
+	x->wake_watched = x->listen_watched = 0;
+	ak_free(x->slots);
+	x->slots = NULL;
+	x->nslots = 0;
+	ak_vec_free(&x->free_slots);
+	ak_vec_free(&x->dirty);
+	ak_vec_free(&x->again);
+	ak_idmap_free(&x->byid);
+}
+
+// timeout_ms is poll's wait until soonest (0: none, -1).
+static int timeout_ms(int64_t soonest, int64_t now) {
+	if (!soonest) return -1;
+	int64_t d = soonest - now;
+	if (d <= 0) return 0;
+	if (d > INT64_C(3600000000000)) return 3600000;
+	return (int)((d + 999999) / 1000000);
+}
+
+// reading reports whether c reads what comes: not once its client has
+// ended, nor past the header limit while a request is answered (what's
+// pipelined behind it waits), nor while it lingers before its end is
+// sent.
+static bool reading(io *x, conn *c) {
+	return !c->peer_eof && (c->state != C_BUSY || c->in.len <= x->max_header) && (c->state != C_LINGER || c->shut);
+}
+
+// settle looks at the turn's dirty connections: what each is watched
+// for (its handshake's way, reading, what it has to write), whether its
+// session holds what it read, and when its wait ends.
+static void settle(io *x) {
+	for (uint32_t i = 0; i < x->dirty.len; i++) {
+		conn *c = x->slots[x->dirty.data[i]];
+		if (!c || !c->dirty) continue;
+		c->dirty = false;
+		unsigned want = 0;
+		bool r = reading(x, c);
+		if (c->tls && !c->tls_open) {
+			want = c->twant == AK_TLS_WANT_WRITE ? AK_POUT : AK_PIN;
+		} else {
+			if (r) want |= AK_PIN;
+			if (c->out_off < c->out.len) want |= AK_POUT;
+			if (r && c->tls && ak_tls_layer->pending(c->tls)) ak_vec_push(&x->again, c->slot);
+		}
+		if (!ak_poller_set(x->poller, c->fd, TOK_CONN + c->slot, &c->watched, want)) {
+			// The system won't watch it (out of memory): it goes.
+			close_conn(x, c);
+			continue;
+		}
+		int64_t d = deadline(x, c);
+		if (d && (!x->next_sweep || d < x->next_sweep)) x->next_sweep = d;
+	}
+	x->dirty.len = 0;
+}
+
+// sweep ends the waits that have gone on too long, and finds when the
+// next one may.
+static void sweep(io *x, int64_t now) {
+	int64_t next = 0;
+	for (uint32_t i = 0; i < x->nslots; i++) {
+		conn *c = x->slots[i];
+		if (!c) continue;
+		int64_t d = deadline(x, c);
+		if (d && d <= now) {
+			touch(x, c);  // its deadline's found again as it settles
+			timed_out(x, c, now);
+		} else if (d && (!next || d < next)) {
+			next = d;
+		}
+	}
+	x->next_sweep = next;
+}
+
+// ready does what c's events say: it reads, or (a hangup only) closes,
+// and writes what it has.
+static void ready(io *x, conn *c, bool in, bool out, bool hup, int64_t now) {
+	touch(x, c);
+	// TLS: the handshake goes on whichever way the socket's ready.
+	if (c->tls && !c->tls_open && (in || out || hup)) in = true;
+	if (in || hup) {
+		if (c->peer_eof) {
+			// Only a hangup is left to say, and nothing reads: it's gone
+			// (else it's said again and again).
+			if (!out) {
+				close_conn(x, c);
+				return;
+			}
+		} else if (!readable(x, c, now)) {
+			return;
+		}
+	}
+	if (c->out_off < c->out.len) flush(x, c, now);
+}
+
+// io_run does x's I/O until it's done: its thread's, until it's closed
+// and its connections are; a loop's, the loop's work too (what's posted
+// to it, its timers, the tasks made ready: the handlers), until neither
+// has anything left (loop_finished).
+static void io_run(io *x) {
+	enum { NEV = 256 };
+	ak_pevent ev[NEV];
+	if (!x->poller) x->poller = ak_poller_new();
+	ak_poller_set(x->poller, ak_waker_fd(&x->wake), TOK_WAKE, &x->wake_watched, AK_PIN);
+	int64_t now = ak_now_ns();
+	commands(x, now);
+	for (;;) {
+		if (x->w) {
+			// The loop's turn: what came, then the replies it made, written
+			// at once.
+			loop_work(x->w);
+			now = ak_now_ns();
+			commands(x, now);
+			if (x->closing && x->nconns == 0 && !x->done_sent) {
+				io_close(x);
+				x->done_sent = true;
+				post(x, M_DONE, 0, 0, NULL, NULL);
+				// Its I/O is done; what's left is the loop's: its poller a
+				// waker's only.
+				x->poller = ak_poller_new();
+				ak_poller_set(x->poller, ak_waker_fd(&x->wake), TOK_WAKE, &x->wake_watched, AK_PIN);
+				continue;
+			}
+			if (loop_finished(x)) break;
+		} else {
+			post_batch(x, false);
+			if (x->closing && x->nconns == 0) break;
+		}
+		if (x->next_sweep && now >= x->next_sweep) sweep(x, now);
+		settle(x);
+		// The listener, while there's room for another connection.
+		int64_t soonest = x->next_sweep;
+		if (x->listener != AK_BAD_SOCK) {
+			bool room = x->nconns < x->max_conns;
+			bool accepting = room && now >= x->accept_pause;
+			if (room && !accepting && (!soonest || x->accept_pause < soonest)) soonest = x->accept_pause;
+			ak_poller_set(x->poller, x->listener, TOK_LISTEN, &x->listen_watched, accepting ? AK_PIN : 0);
+		}
+		if (x->again.len) soonest = now;
+		if (x->w) {
+			// The loop's: work waiting runs without a wait; else its next
+			// timer's due.
+			int64_t at;
+			if (ak_sched_has_ready() || ak_loop_has_posted(loop_of(x->w))) soonest = now;
+			else if (ak_loop_next_timer(loop_of(x->w), &at) && (!soonest || at < soonest)) soonest = at;
+		}
+		int n = ak_poller_wait(x->poller, ev, NEV, timeout_ms(soonest, now));
+		now = ak_now_ns();
+		if (n < 0) {
+			// A descriptor that went bad under it: start over with what's
+			// there (closed ones are gone from the poller).
+			continue;
+		}
+		for (int i = 0; i < n; i++) {
+			uint32_t t = ev[i].token;
+			if (t == TOK_WAKE) {
+				ak_waker_drain(&x->wake);
+				commands(x, now);
+			} else if (t == TOK_LISTEN) {
+				if (x->listener != AK_BAD_SOCK) accept_all(x, now);
+			} else if (t - TOK_CONN < x->nslots) {
+				// A command or an event before it may have closed it (an
+				// accept may have put another in its slot: a stray event
+				// for that one reads or writes nothing).
+				conn *c = x->slots[t - TOK_CONN];
+				if (c) ready(x, c, ev[i].in, ev[i].out, ev[i].hup, now);
+			}
+		}
+		// What sessions held: read without waiting.
+		uint32_t na = x->again.len;
+		for (uint32_t i = 0; i < na && i < x->again.len; i++) {
+			conn *c = x->slots[x->again.data[i]];
+			if (c && !c->dirty && c->tls && c->tls_open && reading(x, c)) ready(x, c, true, false, false, now);
+		}
+		x->again.len = 0;
+	}
+}
+
+// io_main is a server's thread, without workers.
 static void io_main(void *p) {
 	io *x = p;
 	char *err = listen_now(x);
 	post(x, M_LISTEN, 0, x->port, err, NULL);
-	if (err) {
-		post(x, M_DONE, 0, 0, NULL, NULL);
-		return;
+	if (!err) {
+		io_run(x);
+		io_close(x);
 	}
-	AK_VEC(ak_pollfd) pfd = {0};
-	AK_VEC(uint32_t) who = {0};  // the slot each pollfd's connection was in
-	AK_VEC(uint64_t) serials = {0};
-	int64_t now = ak_now_ns();
-	commands(x, now);
-	while (!(x->closing && x->nconns == 0)) {
-		pfd.len = who.len = serials.len = 0;
-		ak_sock wfd = ak_waker_fd(&x->wake);
-		ak_vec_push(&pfd, ((ak_pollfd){.fd = wfd, .events = POLLIN}));
-		ak_vec_push(&who, 0);
-		ak_vec_push(&serials, 0);
-		bool accepting = x->listener != AK_BAD_SOCK && x->nconns < x->max_conns && now >= x->accept_pause;
-		if (accepting) {
-			ak_vec_push(&pfd, ((ak_pollfd){.fd = x->listener, .events = POLLIN}));
-			ak_vec_push(&who, 0);
-			ak_vec_push(&serials, 0);
-		}
-		int64_t soonest = x->listener != AK_BAD_SOCK && !accepting && x->nconns < x->max_conns ? x->accept_pause : 0;
-		for (uint32_t i = 0; i < x->nslots; i++) {
-			conn *c = x->slots[i];
-			if (!c) continue;
-			short ev = 0;
-			bool reading = !c->peer_eof && (c->state != C_BUSY || c->in.len <= x->max_header) && (c->state != C_LINGER || c->shut);
-			if (c->tls && !c->tls_open) {
-				// The handshake, as it wants.
-				ev |= c->twant == AK_TLS_WANT_WRITE ? POLLOUT : POLLIN;
-			} else {
-				if (reading && c->tls && ak_tls_layer->pending(c->tls)) soonest = now;  // what it holds is read without waiting
-				if (reading) ev |= POLLIN;
-				if (c->out_off < c->out.len) ev |= POLLOUT;
-			}
-			int64_t d = deadline(x, c);
-			if (d && (!soonest || d < soonest)) soonest = d;
-			if (!ev) continue;
-			ak_vec_push(&pfd, ((ak_pollfd){.fd = c->fd, .events = ev}));
-			ak_vec_push(&who, i);
-			ak_vec_push(&serials, c->serial);
-		}
-		int timeout = -1;
-		if (soonest) {
-			int64_t ms = (soonest - now + 999999) / 1000000;
-			timeout = ms < 0 ? 0 : ms > 3600000 ? 3600000 : (int)ms;
-		}
-		int r = ak_sock_poll(pfd.data, pfd.len, timeout);
-		now = ak_now_ns();
-		if (r < 0 && !AK_SOCK_INTR(ak_sock_err())) {
-			// A descriptor that went bad under it: start over with what's
-			// there (closed ones are gone from the slots).
-			continue;
-		}
-		if (r > 0) {
-			if (pfd.data[0].revents) {
-				ak_waker_drain(&x->wake);
-				commands(x, now);
-			}
-			uint32_t first = 1;
-			if (accepting) {
-				first = 2;
-				if (pfd.data[1].revents && x->listener != AK_BAD_SOCK) accept_all(x, now);
-			}
-			for (uint32_t i = first; i < pfd.len; i++) {
-				short rv = pfd.data[i].revents;
-				// A command may have closed it, and an accept put another in
-				// its slot: the slot's connection is checked by serial.
-				conn *c = x->slots[who.data[i]];
-				if (!c || c->serial != serials.data[i]) continue;
-				// TLS: the handshake goes on whichever way the socket's
-				// ready; plaintext the session holds is read without it.
-				if (c->tls && ((!c->tls_open && rv) || (c->tls_open && !c->peer_eof && ak_tls_layer->pending(c->tls)))) rv |= POLLIN;
-				if (!rv) continue;
-				if (rv & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
-					if (c->peer_eof) {
-						// Only a hangup is left to say, and nothing reads: it's
-						// gone (else poll says so again and again).
-						if (!(rv & POLLOUT)) {
-							close_conn(x, c);
-							continue;
-						}
-					} else if (!readable(x, c, now)) {
-						continue;
-					}
-				}
-				if (c->out_off < c->out.len && !flush(x, c, now)) continue;
-			}
-		}
-		for (uint32_t i = 0; i < x->nslots; i++) {
-			conn *c = x->slots[i];
-			if (!c) continue;
-			int64_t d = deadline(x, c);
-			if (d && d <= now) timed_out(x, c, now);
-		}
-	}
-	ak_vec_free(&pfd);
-	ak_vec_free(&who);
-	ak_vec_free(&serials);
-	if (x->listener != AK_BAD_SOCK) ak_sock_close(x->listener);
-	x->listener = AK_BAD_SOCK;
-	ak_free(x->slots);
-	x->slots = NULL;
-	ak_vec_free(&x->free_slots);
-	ak_idmap_free(&x->byid);
+	// The last post: the main thread may let x go as soon as it has it.
 	post(x, M_DONE, 0, 0, NULL, NULL);
+	post_batch(x, true);
 }
 
 // ---- The main thread ----
@@ -1336,6 +1534,9 @@ typedef struct req {
 	bool streaming, ended, gone, done;
 } req;
 
+// A server: the main thread's, whose thread does its I/O; or, with
+// workers, the main thread's group of loops (loops) and each loop's own
+// (w), whose thread does its I/O and runs its handlers.
 struct srv {
 	int64_t handle;
 	io *io;
@@ -1348,15 +1549,71 @@ struct srv {
 	uint64_t timer;
 	ak_idmap reqs;
 	uint32_t nreqs;
+	wl *w;  // a loop's own: its loop
+	// A group's: its loops, and how many have ended (or never started).
+	wl *loops;
+	uint32_t nloops, nended;
+	ak_sock shared;  // the loops' one socket, where they share one
+	ak_loop *home;   // the loop it was made on, whose its loops' ends are
 };
 
-static AK_VEC(srv *) srvs;
-static int64_t next_handle = 1;
+// A server's loop (rfcs/0020): a thread, its scheduler and signal graph,
+// its I/O and its own server. The group (the main thread's) starts and
+// ends it; the rest is its thread's.
+struct wl {
+	srv *g;
+	uint32_t index;
+	io *x;
+	ak_loop *loop;
+	ak_graph *graph;
+	bool running;  // the main thread's: its thread started and not ended
+	bool ended;    // its own server is let go
+	// The first loop's, for group_listened: why it couldn't listen, the
+	// port, and the socket the loops share (where they do).
+	char *err;
+	int port;
+	ak_sock shared;
+};
+
+typedef AK_VEC(srv *) srv_vec;
+
+// Each loop's servers: the main thread's, and each server's loop's own.
+static srv_vec main_srvs;
+static _Atomic int64_t next_handle = 1;
+
+static void srvs_drop(void *p) {
+	srv_vec *v = p;
+	ak_vec_free(v);
+	ak_free(v);
+}
+
+static srv_vec *srvs_of(void) {
+	ak_loop *l = ak_loop_current();
+	if (ak_loop_is_main(l)) return &main_srvs;
+	srv_vec *v = ak_loop_slot(l, AK_LOOP_HTTP);
+	if (!v) {
+		v = ak_alloc(sizeof *v);
+		memset(v, 0, sizeof *v);
+		ak_loop_set_slot(l, AK_LOOP_HTTP, v, srvs_drop);
+	}
+	return v;
+}
 
 static srv *find_srv(int64_t h) {
-	for (uint32_t i = 0; i < srvs.len; i++)
-		if (srvs.data[i]->handle == h) return srvs.data[i];
+	srv_vec *v = srvs_of();
+	for (uint32_t i = 0; i < v->len; i++)
+		if (v->data[i]->handle == h) return v->data[i];
 	return NULL;
+}
+
+static void srvs_remove(srv *s) {
+	srv_vec *v = srvs_of();
+	for (uint32_t i = 0; i < v->len; i++) {
+		if (v->data[i] == s) {
+			v->data[i] = v->data[--v->len];
+			break;
+		}
+	}
 }
 
 static req *find_req(int64_t id) {
@@ -1380,14 +1637,30 @@ static void send_cmd(srv *s, int kind, int64_t id, ak_buf *data, unsigned flags)
 	}
 	io *x = s->io;
 	ak_mutex_lock(&x->mu);
+	bool first = !x->head;
 	if (x->tail) x->tail->next = k;
 	else x->head = k;
 	x->tail = k;
 	ak_mutex_unlock(&x->mu);
-	wake(x);
+	// The thread takes every command queued when it's woken: one wake for
+	// those made before it looks. A loop takes its own each turn.
+	if (first && !s->w) wake(x);
 }
 
 static void io_free(io *x) {
+	if (x->listener != AK_BAD_SOCK && !x->shared_listener) ak_sock_close(x->listener);
+	for (uint32_t i = 0; i < x->batch.len; i++) {
+		ireq_free(x->batch.data[i]->req);
+		ak_free(x->batch.data[i]->error);
+		ak_free(x->batch.data[i]);
+	}
+	ak_vec_free(&x->batch);
+	ak_poller_free(x->poller);
+	ak_free(x->slots);
+	ak_vec_free(&x->free_slots);
+	ak_vec_free(&x->dirty);
+	ak_vec_free(&x->again);
+	ak_idmap_free(&x->byid);
 	cmd *q = x->head;
 	while (q) {
 		cmd *n = q->next;
@@ -1404,12 +1677,7 @@ static void io_free(io *x) {
 // tasks with it: close's and wait's callers go on.
 static void srv_maybe_free(srv *s) {
 	if (!s->io_done || s->nreqs) return;
-	for (uint32_t i = 0; i < srvs.len; i++) {
-		if (srvs.data[i] == s) {
-			srvs.data[i] = srvs.data[--srvs.len];
-			break;
-		}
-	}
+	srvs_remove(s);
 	if (s->timer) ak_timer_cancel(s->timer);
 	for (uint32_t i = 0; i < s->waiters.len; i++) {
 		ak_future *f = s->waiters.data[i];
@@ -1418,7 +1686,13 @@ static void srv_maybe_free(srv *s) {
 	}
 	ak_vec_free(&s->waiters);
 	ak_idmap_free(&s->reqs);
-	io_free(s->io);
+	if (s->w) {
+		// A loop's: its I/O is the loop's, which ends once nothing's left.
+		s->w->ended = true;
+		s->io->s = NULL;
+	} else {
+		io_free(s->io);
+	}
 	ak_release(s->dispatch);
 	ak_owner_release(s->owner);
 	ak_free(s);
@@ -1445,9 +1719,15 @@ static void settle_write(req *q, bool ok) {
 	ak_sched_unhold();
 }
 
+static void group_abort(srv *g);
+
 // abort stops s at once: its connections closed, its handlers' tasks
 // cancelled (their defers run).
 static void srv_abort(srv *s) {
+	if (s->loops) {
+		group_abort(s);
+		return;
+	}
 	if (s->aborting) return;
 	s->aborting = s->closing = true;
 	if (s->timer) {
@@ -1584,17 +1864,137 @@ static void on_msg(void *p) {
 	ak_free(m);
 }
 
-// ---- The builtins ----
+// ---- A server's loops (with workers) ----
 
-static ak_val open_fn(ak_val *args, uint32_t n) {
-	AK_UNUSED(n);
-	ak_arr *lim = args[3].p;
+// The loop's thread's.
+
+static void loop_work(wl *w) {
+	ak_sched_run_posted();
+	ak_loop_run_timers(w->loop);
+	while (ak_sched_run()) {
+	}
+}
+
+// loop_finished reports whether a loop has nothing left: its I/O done,
+// its server let go, nothing ready, posted or on its way (what holds
+// it: a spawn's, a socket's op), and no timer but the one that gives
+// memory back, which goes.
+static bool loop_finished(io *x) {
+	wl *w = x->w;
+	if (!x->done_sent || !w->ended) return false;
+	if (ak_sched_has_ready() || ak_loop_has_posted(w->loop) || ak_loop_held(w->loop)) return false;
+	ak_loop_cancel_trim(w->loop);
+	return !ak_loop_has_timers(w->loop);
+}
+
+static ak_loop *loop_of(wl *w) {
+	return w->loop;
+}
+
+static void loop_wake(void *ctx) {
+	io *x = ctx;
+	ak_waker_wake(&x->wake);
+}
+
+// group_bind binds every loop's socket, on the first loop's thread: its
+// own (at the port asked for, or one the system picks), then each
+// other's at the same port beside it (SO_REUSEPORT), or, where the
+// system wouldn't spread the connections between them, the first's
+// shared. NULL, or why it can't.
+static char *group_bind(wl *w0) {
+	srv *g = w0->g;
+#if defined(SO_REUSEPORT) && (defined(__linux__) || defined(__ANDROID__))
+	bool reuse = true;
+#else
+	bool reuse = false;
+#endif
+	io *x0 = w0->x;
+	x0->reuseport = reuse;
+	char *err = listen_now(x0);
+	if (err) return err;
+	if (!reuse) x0->shared_listener = true;
+	for (uint32_t i = 1; i < g->nloops; i++) {
+		io *x = g->loops[i].x;
+		x->port = x0->port;
+		if (!reuse) {
+			x->listener = x0->listener;
+			x->shared_listener = true;
+			continue;
+		}
+		x->reuseport = true;
+		err = listen_now(x);
+		if (err) return err;
+	}
+	return NULL;
+}
+
+static void group_listened(void *p);
+static void loop_ended(void *p);
+
+// loop_main is a server's loop's thread.
+static void loop_main(void *p) {
+	wl *w = p;
+	io *x = w->x;
+	ak_loop_enter(w->loop);
+	ak_signal_graph_enter(w->graph);
+	ak_loop_set_wake(w->loop, loop_wake, x);
+	bool ok = true;
+	if (w->index == 0) {
+		w->err = group_bind(w);
+		ok = w->err == NULL;
+		w->port = x->port;
+		w->shared = ok && x->shared_listener ? x->listener : AK_BAD_SOCK;
+		ak_loop_post(w->g->home, group_listened, w);
+	}
+	if (ok) {
+		// Its own server: its owner the handlers' tasks', in its graph.
+		srv *s = ak_alloc(sizeof *s);
+		memset(s, 0, sizeof *s);
+		s->handle = x->handle;
+		s->io = x;
+		s->w = w;
+		s->dispatch = ak_retain(w->g->dispatch);
+		s->owner = ak_owner_new();
+		ak_owner_retain(s->owner);
+		s->started = true;
+		s->port = x->port;
+		ak_vec_push(srvs_of(), s);
+		x->s = s;
+		io_run(x);
+	}
+	// What posts to it is done (it's held while anything is): its wake
+	// goes, under its lock, before what it wakes.
+	ak_loop_set_wake(w->loop, NULL, NULL);
+	io_close(x);
+	ak_signal_graph_enter(NULL);
+	ak_loop *home = w->g->home;
+	ak_loop_enter(NULL);
+	ak_loop_post(home, loop_ended, w);
+}
+
+// What the main thread asks of a loop, posted to it.
+
+static void loop_close(void *p) {
+	wl *w = p;
+	srv *s = w->x->s;
+	if (!s || s->closing) return;
+	s->closing = true;
+	send_cmd(s, CMD_CLOSE, 0, NULL, 0);
+}
+
+static void loop_abort(void *p) {
+	wl *w = p;
+	srv *s = w->x->s;
+	if (s) srv_abort(s);
+}
+
+// The main thread's.
+
+static io *io_new(const ak_str *host, int port, const int64_t *l, int64_t tls) {
 	io *x = ak_alloc(sizeof *x);
-	x->host = dup_n(STR(1)->data, STR(1)->len);
-	x->port = (int)args[2].i;
-	int64_t l[6] = {65536, 16 << 20, 10000, 30000, 30000, 60000};
-	for (uint32_t i = 0; i < 6 && i < lim->len; i++)
-		if (ak_arr_vals(lim)[i].i > 0) l[i] = ak_arr_vals(lim)[i].i;
+	memset(x, 0, sizeof *x);
+	x->host = dup_n(host->data, host->len);
+	x->port = port;
 	x->max_header = (size_t)l[0];
 	x->max_body = (size_t)l[1];
 	x->max_conns = (size_t)l[2];
@@ -1602,11 +2002,223 @@ static ak_val open_fn(ak_val *args, uint32_t n) {
 	x->read_ns = l[4] * 1000000;
 	x->idle_ns = l[5] * 1000000;
 	x->listener = AK_BAD_SOCK;
-	x->tls_conf = n > 4 ? args[4].i : 0;
+	x->tls_conf = tls;
+	x->home = ak_loop_current();
 	ak_mutex_init(&x->mu);
+	return x;
+}
+
+// loop_drop lets go of a loop that has ended, or never started.
+static void loop_drop(wl *w) {
+	srv *g = w->g;
+	w->running = false;
+	g->nended++;
+	if (w->x) {
+		io_free(w->x);
+		w->x = NULL;
+	}
+	ak_loop_free(w->loop);
+	w->loop = NULL;
+	ak_signal_graph_free(w->graph);
+	w->graph = NULL;
+	ak_free(w->err);
+	w->err = NULL;
+}
+
+// group_maybe_free lets g go once every loop has ended: close's and
+// wait's callers go on.
+static void group_maybe_free(srv *g) {
+	if (g->nended < g->nloops) return;
+	srvs_remove(g);
+	if (g->timer) ak_timer_cancel(g->timer);
+	if (g->listen) {
+		ak_future *f = g->listen;
+		g->listen = NULL;
+		if (f->state == AK_FUT_PENDING) ak_future_resolve(f, (ak_val){.p = ak_str_c("the server is closed")});
+		ak_release(f);
+		ak_sched_unhold();
+	}
+	for (uint32_t i = 0; i < g->waiters.len; i++) {
+		ak_future *f = g->waiters.data[i];
+		if (f->state == AK_FUT_PENDING) ak_future_resolve(f, (ak_val){0});
+		ak_release(f);
+	}
+	ak_vec_free(&g->waiters);
+	if (g->shared != AK_BAD_SOCK) ak_sock_close(g->shared);
+	if (g->held) ak_sched_unhold();
+	// Closed in its grace: what it owns on the main thread goes too.
+	g->aborting = g->closing = true;
+	if (!ak_owner_disposed(g->owner)) ak_owner_dispose(g->owner);
+	ak_free(g->loops);
+	ak_release(g->dispatch);
+	ak_owner_release(g->owner);
+	ak_free(g);
+}
+
+// group_hold holds the main thread while g's loops end: their ends are
+// posted to it.
+static void group_hold(srv *g) {
+	if (g->held) return;
+	g->held = true;
+	ak_sched_hold();
+}
+
+static void group_start(srv *g, uint32_t i) {
+	wl *w = &g->loops[i];
+	w->running = ak_thread_start(loop_main, w);
+	if (!w->running) loop_drop(w);
+}
+
+static void group_abort(srv *g) {
+	if (g->aborting) return;
+	g->aborting = g->closing = true;
+	if (g->timer) {
+		ak_timer_cancel(g->timer);
+		g->timer = 0;
+	}
+	for (uint32_t i = 0; i < g->nloops; i++) {
+		wl *w = &g->loops[i];
+		if (w->running) ak_loop_post(w->loop, loop_abort, w);
+		else if (!g->started && w->loop) loop_drop(w);  // never to start
+	}
+	if (g->nended < g->nloops) group_hold(g);
+	if (!ak_owner_disposed(g->owner)) ak_owner_dispose(g->owner);
+}
+
+static void group_deadline(void *p) {
+	srv *g = p;
+	g->timer = 0;
+	group_abort(g);
+}
+
+// group_close: what's being answered is, then each loop ends.
+static void group_close(srv *g, int64_t grace) {
+	g->closing = true;
+	for (uint32_t i = 0; i < g->nloops; i++) {
+		wl *w = &g->loops[i];
+		if (w->running) ak_loop_post(w->loop, loop_close, w);
+	}
+	if (g->nended < g->nloops) group_hold(g);
+	if (grace <= 0) group_abort(g);
+	else g->timer = ak_after(grace * 1000000, group_deadline, g);
+}
+
+// group_listened: the first loop has bound every loop's socket, or
+// couldn't: the others start (or never will), and listen answers.
+static void group_listened(void *p) {
+	wl *w0 = p;
+	srv *g = w0->g;
+	g->port = w0->port;
+	char *err = w0->err;
+	w0->err = NULL;
+	g->shared = w0->shared;
+	for (uint32_t i = 1; i < g->nloops; i++) {
+		if (err || g->closing) loop_drop(&g->loops[i]);
+		else group_start(g, i);
+	}
+	if (g->listen) {
+		ak_future *f = g->listen;
+		g->listen = NULL;
+		if (f->state == AK_FUT_PENDING) ak_future_resolve(f, (ak_val){.p = ak_str_c(err ? err : "")});
+		ak_release(f);
+		ak_sched_unhold();
+	}
+	ak_free(err);
+}
+
+static void loop_ended(void *p) {
+	wl *w = p;
+	srv *g = w->g;
+	loop_drop(w);
+	group_maybe_free(g);
+}
+
+// ---- The builtins ----
+
+#if defined(AK_TEST)
+// A C test's dispatch (a closure of C code, which the VM's check would
+// refuse as the run time's) is shared as an app's would be.
+ak_invoke_fn ak_http_test_shareable;
+#endif
+
+// What servers' loops have shared is immortal, never freed (the main
+// thread may hold it too, uncounted now): kept here for the program's
+// life, where a leak checker sees it.
+static ak_mutex shared_mu = AK_MUTEX_INIT;
+static AK_VEC(ak_closure *) shared_dispatch;
+
+static void keep_shared(ak_closure *d) {
+	ak_mutex_lock(&shared_mu);
+	bool have = false;
+	for (uint32_t i = 0; i < shared_dispatch.len && !have; i++) have = shared_dispatch.data[i] == d;
+	if (!have) ak_vec_push(&shared_dispatch, d);
+	ak_mutex_unlock(&shared_mu);
+}
+
+static bool dispatch_ok(const ak_closure *c, char *why, size_t n) {
+#if defined(AK_TEST)
+	if (ak_http_test_shareable && c->invoke == ak_http_test_shareable) return true;
+#endif
+	return ak_vm_closure_shareable(c, why, n);
+}
+
+// open_group makes a server of n loops (rfcs/0020): its dispatch closure
+// shared by them all, checked and frozen first.
+static ak_val open_group(ak_val *args, const int64_t *l, int64_t tls, uint32_t loops) {
+	ak_closure *dispatch = args[0].p;
+	char why[300];
+	if (!ak_share((ak_val){.p = dispatch}, AK_K_REF, dispatch_ok, why, sizeof why)) {
+		ak_throw_msg("the handler can't run on several threads: it holds %s", why);
+		return (ak_val){.i = 0};
+	}
+	keep_shared(dispatch);
+	srv *g = ak_alloc(sizeof *g);
+	memset(g, 0, sizeof *g);
+	g->handle = atomic_fetch_add(&next_handle, 1);
+	g->shared = AK_BAD_SOCK;
+	g->home = ak_loop_current();
+	g->dispatch = ak_retain(dispatch);
+	g->nloops = loops;
+	g->loops = ak_alloc(sizeof(wl) * loops);
+	memset(g->loops, 0, sizeof(wl) * loops);
+	bool ok = true;
+	for (uint32_t i = 0; i < loops; i++) {
+		wl *w = &g->loops[i];
+		w->g = g;
+		w->index = i;
+		w->shared = AK_BAD_SOCK;
+		w->x = io_new(STR(1), (int)args[2].i, l, tls);
+		w->x->handle = atomic_fetch_add(&next_handle, 1);
+		w->x->w = w;
+		w->loop = ak_loop_new();
+		w->x->home = w->loop;
+		w->graph = ak_signal_graph_new();
+		if (!ak_waker_open(&w->x->wake)) ok = false;
+	}
+	g->owner = ak_owner_new();
+	ak_owner_retain(g->owner);
+	ak_with_owner(g->owner, watch_owner, g);
+	ak_vec_push(srvs_of(), g);
+	if (!ok) {
+		// No way to wake a thread: listening fails as it starts.
+		g->io_done = true;
+	}
+	return (ak_val){.i = g->handle};
+}
+
+static ak_val open_fn(ak_val *args, uint32_t n) {
+	ak_arr *lim = args[3].p;
+	int64_t l[6] = {65536, 16 << 20, 10000, 30000, 30000, 60000};
+	for (uint32_t i = 0; i < 6 && i < lim->len; i++)
+		if (ak_arr_vals(lim)[i].i > 0) l[i] = ak_arr_vals(lim)[i].i;
+	int64_t tls = n > 4 ? args[4].i : 0;
+	int64_t workers = n > 5 ? args[5].i : 1;
+	if (workers > 1) return open_group(args, l, tls, workers > 4096 ? 4096 : (uint32_t)workers);
+	io *x = io_new(STR(1), (int)args[2].i, l, tls);
 	bool ok = ak_waker_open(&x->wake);
 	srv *s = ak_alloc(sizeof *s);
-	s->handle = next_handle++;
+	memset(s, 0, sizeof *s);
+	s->handle = atomic_fetch_add(&next_handle, 1);
 	x->s = s;
 	x->handle = s->handle;
 	s->io = x;
@@ -1614,7 +2226,7 @@ static ak_val open_fn(ak_val *args, uint32_t n) {
 	s->owner = ak_owner_new();
 	ak_owner_retain(s->owner);
 	ak_with_owner(s->owner, watch_owner, s);
-	ak_vec_push(&srvs, s);
+	ak_vec_push(srvs_of(), s);
 	if (!ok) {
 		// No way to wake a thread: listening fails as it starts.
 		s->io_done = true;
@@ -1622,10 +2234,41 @@ static ak_val open_fn(ak_val *args, uint32_t n) {
 	return (ak_val){.i = s->handle};
 }
 
+static ak_val listen_group(srv *g) {
+	if (g->io_done) {
+		group_abort(g);
+		group_maybe_free(g);
+		return (ak_val){.p = done_future(AK_K_REF, (ak_val){.p = ak_str_c("no way to wake its threads")})};
+	}
+	g->started = true;
+	ak_future *f = ak_future_new(AK_K_REF);
+	g->listen = ak_retain(f);
+	ak_sched_hold();
+	group_start(g, 0);
+	if (!g->loops[0].running) {
+		// No threads: none of them start.
+		g->listen = NULL;
+		ak_release(f);
+		ak_sched_unhold();
+		ak_future_resolve(f, (ak_val){.p = ak_str_c("no threads here")});
+		g->started = false;
+		group_abort(g);
+		group_maybe_free(g);
+	}
+	return (ak_val){.p = f};
+}
+
 static ak_val listen_fn(ak_val *args, uint32_t n) {
 	AK_UNUSED(n);
 	srv *s = find_srv(args[0].i);
 	if (!s || s->started) return (ak_val){.p = done_future(AK_K_REF, (ak_val){.p = ak_str_c("the server is closed")})};
+	if (s->loops) {
+		if (s->closing) {
+			group_maybe_free(s);
+			return (ak_val){.p = done_future(AK_K_REF, (ak_val){.p = ak_str_c("the server is closed")})};
+		}
+		return listen_group(s);
+	}
 	s->started = true;
 	if (s->io_done || s->closing) {
 		const char *why = s->closing ? "the server is closed" : "no way to wake its thread";
@@ -1660,6 +2303,17 @@ static ak_val close_fn(ak_val *args, uint32_t n) {
 	if (!s) return (ak_val){.p = done_future(AK_K_VOID, (ak_val){0})};
 	ak_future *f = ak_future_new(AK_K_VOID);
 	ak_vec_push(&s->waiters, ak_retain(f));
+	if (s->loops) {
+		if (!s->closing) {
+			if (!s->started) {
+				group_abort(s);
+				group_maybe_free(s);
+			} else {
+				group_close(s, args[1].i);
+			}
+		}
+		return (ak_val){.p = f};
+	}
 	if (!s->closing) {
 		if (!s->started) {
 			srv_abort(s);

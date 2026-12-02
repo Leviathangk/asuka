@@ -23,19 +23,19 @@ import platform/fs
 
 // The runtime's side (core/src/sqlite): SQLite, called a statement at a
 // time.
-platform fn available() -> bool
-platform fn openConn(path: string, busy: int) throws -> int
-platform fn closeConn(conn: int)
-platform fn execNow(conn: int, sql: string, args: bytes) throws -> [string]
-platform fn migrateConn(conn: int, steps: [string]) throws -> [string]
-platform async fn execAsync(conn: int, sql: string, args: bytes) throws -> [string]
-platform async fn queryAsync(conn: int, sql: string, args: bytes) throws -> bytes
-platform fn encodeArgs<A>(args: A) throws -> bytes
-platform fn decodeRows<T>(answer: bytes) throws -> [T]
-platform fn readsOf(answer: bytes) -> [string]
-platform fn writesOf(answer: bytes) -> [string]
-platform fn cachedAnswer(key: string) -> bytes?
-platform fn keepAnswer(key: string, answer: bytes)
+anythread platform fn available() -> bool
+anythread platform fn openConn(path: string, busy: int) throws -> int
+anythread platform fn closeConn(conn: int)
+anythread platform fn execNow(conn: int, sql: string, args: bytes) throws -> [string]
+anythread platform fn migrateConn(conn: int, steps: [string]) throws -> [string]
+anythread platform async fn execAsync(conn: int, sql: string, args: bytes) throws -> [string]
+anythread platform async fn queryAsync(conn: int, sql: string, args: bytes) throws -> bytes
+anythread platform fn encodeArgs<A>(args: A) throws -> bytes
+anythread platform fn decodeRows<T>(answer: bytes) throws -> [T]
+anythread platform fn readsOf(answer: bytes) -> [string]
+anythread platform fn writesOf(answer: bytes) -> [string]
+anythread platform fn cachedAnswer(key: string) -> bytes?
+anythread platform fn keepAnswer(key: string, answer: bytes)
 
 /// Where the app keeps its files: a relative path to open is there.
 platform interface Place {

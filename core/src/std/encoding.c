@@ -21,10 +21,18 @@ static const char url_alpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 static uint16_t enc_std[4096], enc_url[4096], enc_hex[256];
 static uint32_t dec_b64[4][256];
 static uint8_t dec_hex[256];
-static int tables_made;
+static int tables_made;  // 0 not made, 1 being made, 2 made
 
+// make_tables makes them once, whichever threads (a server's loops) ask
+// at once: one makes them, the others wait for it.
 static void make_tables(void) {
-	if (__atomic_load_n(&tables_made, __ATOMIC_ACQUIRE)) return;
+	if (__atomic_load_n(&tables_made, __ATOMIC_ACQUIRE) == 2) return;
+	int none = 0;
+	if (!__atomic_compare_exchange_n(&tables_made, &none, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+		while (__atomic_load_n(&tables_made, __ATOMIC_ACQUIRE) != 2) {
+		}
+		return;
+	}
 	for (int i = 0; i < 4096; i++) {
 		char a[2] = {std_alpha[i >> 6], std_alpha[i & 63]}, b[2] = {url_alpha[i >> 6], url_alpha[i & 63]};
 		memcpy(&enc_std[i], a, 2);
@@ -39,7 +47,7 @@ static void make_tables(void) {
 		for (int k = 0; k < 4; k++) dec_b64[k][i] = v < 0 ? 0x80000000u : (uint32_t)v << (18 - 6 * k);
 		dec_hex[i] = i >= '0' && i <= '9' ? (uint8_t)(i - '0') : i >= 'a' && i <= 'f' ? (uint8_t)(i - 'a' + 10) : i >= 'A' && i <= 'F' ? (uint8_t)(i - 'A' + 10) : 0xff;
 	}
-	__atomic_store_n(&tables_made, 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&tables_made, 2, __ATOMIC_RELEASE);
 }
 
 static ak_str *b64(const ak_bytes *b, const char *alpha, bool pad) {
