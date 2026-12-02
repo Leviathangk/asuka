@@ -65,12 +65,14 @@ measured. The tables show the median.
 AMD Ryzen 7 8745HS (8 cores, 16 threads), Linux 7.2, 2026-12-02: Go
 1.27.4, Zig 0.17.1 (ReleaseFast), Roc 0.1.0 with basic-webserver
 0.22.0 (static musl: the only Linux target it ships), Asuka at
-e3437abe with the two memory fixes below. The servers ran on physical
+e3437abe with the two memory fixes below. Zig's rows are from a rerun
+with std's per-thread signal stack turned off (see below). The servers
+ran on physical
 cores 0–3 (or on core 0 alone), without their SMT siblings. The load
 generator ran on the other four cores and never used more than 4.4 of
 its 8 CPUs, so it wasn't the limit. All 144 runs had no errors. The
-three runs of each cell differed by under 6%, except Go's mix on four
-cores (14%).
+three runs of each cell differed by under 6%, except the mix on four
+cores: Go's (14%) and Zig's (7.5%).
 
 "cores busy" is the server's CPU time over the measured time.
 "CPU µs/req" is that time divided by the requests: the cost of a
@@ -82,27 +84,27 @@ request, however many cores served it.
 |---|---|---:|---:|---:|---:|---:|---:|
 | **mix** | Roc | 36,271 | 1.69 ms | 4.11 ms | 3.51 | 97.0 | 16 MB |
 | | Go | 71,947 | 230 µs | 6.10 ms | 3.09 | 42.9 | 25 MB |
-| | Zig | **416,520** | **128 µs** | **511 µs** | 3.19 | **7.7** | 44 MB |
+| | Zig | **402,713** | **131 µs** | **542 µs** | 3.18 | **7.9** | 8 MB |
 | | Asuka | 127,332 | 495 µs | 732 µs | 1.78 | 13.9 | 16 MB |
 | user | Roc | 77,284 | 814 µs | 1.76 ms | 3.18 | 41.1 | 16 MB |
 | | Go | 333,010 | 144 µs | 856 µs | 3.16 | 9.5 | 25 MB |
-| | Zig | **520,689** | 111 µs | 424 µs | 3.07 | 5.9 | 44 MB |
+| | Zig | **514,422** | 111 µs | 439 µs | 3.06 | 5.9 | 9 MB |
 | | Asuka | 192,831 | 356 µs | 525 µs | 1.38 | 7.2 | 16 MB |
 | list | Roc | 21,914 | 2.88 ms | 5.80 ms | 3.29 | 150.2 | 16 MB |
 | | Go | 34,530 | 446 µs | 10.98 ms | 2.99 | 86.3 | 25 MB |
-| | Zig | **289,327** | 210 µs | 603 µs | 3.41 | 11.8 | 44 MB |
+| | Zig | **292,796** | 207 µs | 594 µs | 3.40 | 11.6 | 9 MB |
 | | Asuka | 70,103 | 898 µs | 1.17 ms | 1.85 | 26.3 | 16 MB |
 | create | Roc | 73,131 | 845 µs | 1.86 ms | 3.28 | 44.9 | 16 MB |
 | | Go | 293,428 | 159 µs | 985 µs | 3.24 | 11.1 | 25 MB |
-| | Zig | **493,176** | 118 µs | 438 µs | 3.09 | 6.3 | 44 MB |
+| | Zig | **491,961** | 118 µs | 440 µs | 3.09 | 6.3 | 9 MB |
 | | Asuka | 184,443 | 374 µs | 549 µs | 1.40 | 7.6 | 16 MB |
 | page | Roc | 18,701 | 3.28 ms | 7.37 ms | 3.76 | 201.1 | 16 MB |
 | | Go | 99,821 | 473 µs | 2.59 ms | 3.68 | 36.8 | 25 MB |
-| | Zig | **509,341** | 114 µs | 432 µs | 3.08 | 6.0 | 44 MB |
+| | Zig | **509,875** | 114 µs | 431 µs | 3.07 | 6.0 | 8 MB |
 | | Asuka | 91,914 | 681 µs | 919 µs | 1.82 | 19.8 | 16 MB |
 | health | Roc | 83,923 | 751 µs | 1.59 ms | 3.17 | 37.8 | 16 MB |
 | | Go | 358,836 | 134 µs | 809 µs | 3.09 | 8.6 | 25 MB |
-| | Zig | **550,114** | 104 µs | 419 µs | 3.04 | 5.5 | 44 MB |
+| | Zig | **550,548** | 104 µs | 414 µs | 3.04 | 5.5 | 9 MB |
 | | Asuka | 193,775 | 355 µs | 509 µs | 1.21 | 6.3 | 16 MB |
 
 ### One core
@@ -111,41 +113,45 @@ request, however many cores served it.
 |---|---|---:|---:|---:|---:|---:|---:|
 | **mix** | Roc | 26,805 | 1.85 ms | 9.01 ms | 0.93 | 34.7 | 13 MB |
 | | Go | 36,227 | 1.75 ms | 4.01 ms | 0.92 | 25.3 | 17 MB |
-| | Zig | **107,697** | **473 µs** | 1.79 ms | 0.82 | **7.6** | 45 MB |
+| | Zig | **108,019** | **476 µs** | 1.80 ms | 0.81 | **7.5** | 8 MB |
 | | Asuka | 59,128 | 1.11 ms | **1.78 ms** | 0.89 | 15.1 | 15 MB |
 | user | Roc | 45,420 | 1.38 ms | 2.03 ms | 0.90 | 19.8 | 13 MB |
 | | Go | 96,778 | 653 µs | 1.58 ms | 0.82 | 8.5 | 17 MB |
-| | Zig | **133,815** | 455 µs | 1.36 ms | 0.76 | 5.7 | 45 MB |
+| | Zig | **133,989** | 457 µs | 1.34 ms | 0.77 | 5.7 | 8 MB |
 | | Asuka | 119,424 | 525 µs | 750 µs | 0.81 | 6.8 | 15 MB |
 | list | Roc | 16,158 | 3.89 ms | 5.82 ms | 0.95 | 58.7 | 13 MB |
 | | Go | 19,202 | 3.59 ms | 8.85 ms | 0.95 | 49.3 | 17 MB |
-| | Zig | **73,623** | 825 µs | 2.89 ms | 0.85 | 11.5 | 45 MB |
+| | Zig | **76,020** | 797 µs | 2.77 ms | 0.84 | 11.1 | 8 MB |
 | | Asuka | 36,291 | 1.89 ms | 2.96 ms | 0.92 | 25.5 | 15 MB |
 | create | Roc | 30,674 | 2.12 ms | 3.31 ms | 0.93 | 30.4 | 13 MB |
 | | Go | 84,443 | 751 µs | 1.80 ms | 0.83 | 9.8 | 17 MB |
-| | Zig | **128,857** | 475 µs | 1.36 ms | 0.78 | 6.0 | 45 MB |
+| | Zig | **129,286** | 474 µs | 1.36 ms | 0.78 | 6.0 | 7 MB |
 | | Asuka | 114,830 | 548 µs | 771 µs | 0.81 | 7.1 | 15 MB |
 | page | Roc | 24,592 | 2.52 ms | 3.96 ms | 0.93 | 38.0 | 13 MB |
 | | Go | 27,960 | 2.29 ms | 5.03 ms | 0.94 | 33.7 | 17 MB |
-| | Zig | **132,154** | 463 µs | 1.36 ms | 0.77 | 5.8 | 45 MB |
+| | Zig | **132,202** | 464 µs | 1.34 ms | 0.77 | 5.8 | 8 MB |
 | | Asuka | 46,128 | 1.40 ms | 2.25 ms | 0.92 | 19.8 | 15 MB |
 | health | Roc | 45,920 | 1.36 ms | 1.95 ms | 0.90 | 19.6 | 13 MB |
 | | Go | 105,790 | 597 µs | 1.45 ms | 0.80 | 7.6 | 17 MB |
-| | Zig | **141,975** | 430 µs | 1.31 ms | 0.76 | 5.3 | 45 MB |
+| | Zig | **141,499** | 431 µs | 1.32 ms | 0.76 | 5.4 | 7 MB |
 | | Asuka | 134,768 | 467 µs | 655 µs | 0.79 | 5.8 | 15 MB |
 
 ## What it says
 
-- **Zig is the fastest everywhere**: 3.3× Asuka's throughput and 5.8×
+- **Zig is the fastest everywhere**: 3.2× Asuka's throughput and 5.6×
   Go's in the mix on four cores, and 1.8× Asuka's on one. On the plain
   endpoints (health, user, create) its cost per request is close to
-  Asuka's (5.3–6.3 µs against 5.8–7.6 µs). The gap is in the work:
-  writing 20 records as JSON costs Zig 11.5 µs and Asuka 25.5 µs, and
+  Asuka's (5.4–6.3 µs against 5.8–7.6 µs). The gap is in the work:
+  writing 20 records as JSON costs Zig 11.1 µs and Asuka 25.5 µs, and
   the page 5.8 µs against 19.8 µs. Part of the page's gap is the
   method: Zig writes the HTML by hand with no template engine (std has
   none), while Asuka renders std/template and Go html/template. Zig
-  also uses all four cores. Its memory is the largest (44 MB), mostly
-  the stacks of its 64 connection threads.
+  also uses all four cores, and the least memory (7–9 MB), once its
+  alternate signal stack is turned off (`std_options` in zig/main.zig).
+  By default std gives every thread 256 KiB of thread-local memory for
+  a crash's stack trace, resident from the thread's start: with a
+  thread per connection, the server peaked at 44 MB, and 10 MB without
+  it, at the same speed.
 - **Asuka comes second, and is the cheapest of the managed
   runtimes.** It uses 1.2–3.3× less CPU per request than Go and 2–10×
   less than Roc. On one core it beats Go on every endpoint (1.6× in

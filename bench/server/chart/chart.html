@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Server benchmark</title>
+<style>
+:root{--surface:#ffffff;--ink:#191919;--ink2:#666666;--grid:#e7e7e7;--base:#c2c2c2;--accent:#257de0;--muted:#b9b9b9}
+*{box-sizing:border-box;margin:0}
+body{width:1200px;height:675px;background:var(--surface);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;padding:52px 64px 40px}
+h1{font-size:40px;font-weight:700;letter-spacing:-.01em}
+.sub{font-size:21px;color:var(--ink2);margin-top:10px}
+.panels{display:flex;gap:72px;margin-top:56px}
+.panel{flex:1}
+.panel h2{font-size:22px;font-weight:600}
+.panel h2 span{font-weight:400;color:var(--ink2)}
+.row{display:flex;align-items:center;height:84px}
+.name{width:96px;font-size:24px;color:var(--ink2)}
+.row.hi .name{color:var(--ink);font-weight:700}
+.track{flex:1;position:relative;height:84px;display:flex;align-items:center;box-shadow:inset 2px 0 0 var(--base)}
+.bar{height:42px;margin-left:2px;background:var(--muted);border-radius:0 4px 4px 0}
+.row.hi .bar{background:var(--accent)}
+.val{position:absolute;top:0;line-height:84px;font-size:23px;color:var(--ink2);padding-left:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.row.hi .val{color:var(--ink);font-weight:700}
+.rows{margin-top:14px}
+.foot{position:absolute;left:64px;right:64px;bottom:34px;font-size:16px;color:var(--ink2);display:flex;justify-content:space-between}
+</style></head><body>
+<h1>A practical web server, on 4 cores</h1>
+<div class="sub">JSON API, HTML pages and POSTs, mixed · 64 connections · same app in each language</div>
+<div class="panels">
+  <div class="panel"><h2>Requests per second <span>· higher is better</span></h2><div class="rows" id="rps"></div></div>
+  <div class="panel"><h2>Peak memory <span>· lower is better</span></h2><div class="rows" id="mem"></div></div>
+</div>
+<div class="foot"><span>Asuka 0.3.3 · Go 1.27 net/http · Zig 0.17 std.http · Roc 0.1.0 basic-webserver</span><span>Ryzen, Linux · bench/server</span></div>
+<script>
+const order=["Zig","Asuka","Go","Roc"];
+const rps={Zig:403,Asuka:127,Go:72,Roc:36}, mem={Zig:8,Asuka:16,Go:25,Roc:16};
+function draw(id,data,fmt){
+  const max=Math.max(...Object.values(data))*1.3, el=document.getElementById(id);
+  for(const n of order){
+    const pct=data[n]/max*100;
+    el.insertAdjacentHTML("beforeend",`<div class="row${n==="Asuka"?" hi":""}"><div class="name">${n}</div><div class="track"><div class="bar" style="width:${pct}%"></div><div class="val" style="left:${pct}%">${fmt(data[n])}</div></div></div>`);
+  }
+}
+draw("rps",rps,v=>v+"k");
+draw("mem",mem,v=>v+" MB");
+</script></body></html>

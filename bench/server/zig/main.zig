@@ -6,6 +6,12 @@ const std = @import("std");
 const Io = std.Io;
 const http = std.http;
 
+// No alternate signal stack: std's default gives every thread 256 KiB of
+// thread-local memory, resident from the thread's start, for a crash's
+// stack trace. With a thread per connection, this server peaked at
+// 44 MB with it and 10 MB without, at the same speed.
+pub const std_options: std.Options = .{ .signal_stack_size = null };
+
 const User = struct {
     id: i64,
     name: []const u8,
