@@ -10,13 +10,13 @@ h1{font-size:40px;font-weight:700;letter-spacing:-.01em}
 .panel{flex:1}
 .panel h2{font-size:22px;font-weight:600}
 .panel h2 span{font-weight:400;color:var(--ink2)}
-.row{display:flex;align-items:center;height:84px}
+.row{display:flex;align-items:center;height:70px}
 .name{width:96px;font-size:24px;color:var(--ink2)}
 .row.hi .name{color:var(--ink);font-weight:700}
-.track{flex:1;position:relative;height:84px;display:flex;align-items:center;box-shadow:inset 2px 0 0 var(--base)}
-.bar{height:42px;margin-left:2px;background:var(--muted);border-radius:0 4px 4px 0}
+.track{flex:1;position:relative;height:70px;display:flex;align-items:center;box-shadow:inset 2px 0 0 var(--base)}
+.bar{height:36px;margin-left:2px;background:var(--muted);border-radius:0 4px 4px 0}
 .row.hi .bar{background:var(--accent)}
-.val{position:absolute;top:0;line-height:84px;font-size:23px;color:var(--ink2);padding-left:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.val{position:absolute;top:0;line-height:70px;font-size:23px;color:var(--ink2);padding-left:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .row.hi .val{color:var(--ink);font-weight:700}
 .rows{margin-top:14px}
 .foot{position:absolute;left:64px;right:64px;bottom:34px;font-size:16px;color:var(--ink2);display:flex;justify-content:space-between}
@@ -27,10 +27,10 @@ h1{font-size:40px;font-weight:700;letter-spacing:-.01em}
   <div class="panel"><h2>Requests per second <span>· higher is better</span></h2><div class="rows" id="rps"></div></div>
   <div class="panel"><h2>Peak memory <span>· lower is better</span></h2><div class="rows" id="mem"></div></div>
 </div>
-<div class="foot"><span>Asuka 0.3.3 · Go 1.27 net/http · Zig 0.17 std.http · Roc 0.1.0 basic-webserver</span><span>Ryzen, Linux · bench/server</span></div>
+<div class="foot"><span>Asuka 0.3.3 · Go 1.27 net/http · Zig 0.17 std.http · Bun 1.4 · Roc 0.1.0 basic-webserver</span><span>Ryzen, Linux · bench/server</span></div>
 <script>
-const order=["Zig","Asuka","Go","Roc"];
-const rps={Zig:403,Asuka:127,Go:72,Roc:36}, mem={Zig:8,Asuka:16,Go:25,Roc:16};
+const order=["Zig","Asuka","Bun","Go","Roc"];
+const rps={Zig:403,Asuka:127,Bun:98,Go:72,Roc:36}, mem={Zig:8,Asuka:16,Bun:61,Go:25,Roc:16};
 function draw(id,data,fmt){
   const max=Math.max(...Object.values(data))*1.3, el=document.getElementById(id);
   for(const n of order){

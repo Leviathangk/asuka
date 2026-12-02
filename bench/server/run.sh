@@ -6,7 +6,8 @@
 #
 #   bench/server/run.sh BIN_DIR [label]
 #
-# BIN_DIR holds roc-server, go-server, zig-server, asuka-server and load.
+# BIN_DIR holds roc-server, go-server, zig-server, bun-server, asuka-server
+# and load.
 set -euo pipefail
 bin=${1:?BIN_DIR}
 label=${2:-run}
@@ -16,10 +17,10 @@ RUNS=${RUNS:-3}
 DUR=${DUR:-5s}
 WARM=${WARM:-1s}
 CONNS=${CONNS:-64}
-SERVERS=${SERVERS:-roc go zig asuka}
+SERVERS=${SERVERS:-roc go zig bun asuka}
 SCENARIOS=${SCENARIOS:-mix user list create page health}
 
-declare -A port=([roc]=19081 [go]=19082 [asuka]=19083 [zig]=19084)
+declare -A port=([roc]=19081 [go]=19082 [asuka]=19083 [zig]=19084 [bun]=19085)
 declare -A pid=()
 for s in $SERVERS; do
   PORT=${port[$s]} taskset -c "$SERVER_CPUS" "$bin/$s-server" >/dev/null 2>&1 &
