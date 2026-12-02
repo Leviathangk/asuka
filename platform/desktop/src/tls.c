@@ -526,7 +526,7 @@ static void remove_files(void) {
 }
 
 static bool make(asuka_tls *t, asuka_error *err) {
-	if (!asuka_linux() || !asuka_linux_load(ASUKA_LIB_SOUP) || !G(g_tls_file_database_new) || !G(g_tls_certificate_new_from_pem)) {
+	if (!asuka_linux_glib() || !asuka_linux_load(ASUKA_LIB_SOUP) || !G(g_tls_file_database_new) || !G(g_tls_certificate_new_from_pem)) {
 		asuka_error_unsupported(err, "TLS settings need libsoup 3 and GIO's TLS");
 		return false;
 	}

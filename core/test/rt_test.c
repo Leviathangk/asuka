@@ -402,6 +402,33 @@ TEST(run_posted_nested) {
 	CHECK(strchr(ran_posted, 'a') && strchr(ran_posted, 'b') && strchr(ran_posted, 'c') && strchr(ran_posted, 'd'));
 }
 
+// What posted callbacks make ready runs before the next of them, when
+// posts keep coming as fast as they run (a busy server's thread posting
+// requests): the ready queue (tasks ending, what they let go) doesn't
+// wait for the posts to stop.
+static int posts_left, ready_waiting, most_waiting;
+
+static void ready_ran(void *ctx) {
+	AK_UNUSED(ctx);
+	ready_waiting--;
+}
+
+static void keeps_posting(void *ctx) {
+	AK_UNUSED(ctx);
+	ak_ready(ready_ran, NULL);
+	if (++ready_waiting > most_waiting) most_waiting = ready_waiting;
+	if (--posts_left > 0) ak_post(keeps_posting, NULL);
+}
+
+TEST(run_posted_runs_ready_between_posts) {
+	posts_left = 1000;
+	ak_post(keeps_posting, NULL);
+	ak_sched_run_posted();
+	CHECK_EQ_INT(posts_left, 0);
+	CHECK_EQ_INT(ready_waiting, 0);
+	CHECK_EQ_INT(most_waiting, 1);
+}
+
 // ---- Deep values ----
 //
 // A value nests as deep as an app makes it: releasing, comparing,

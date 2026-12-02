@@ -147,6 +147,15 @@ void ak_sched_run_posted(void) {
 		if (running.len == 0) break;
 		for (uint32_t i = 0; i < running.len; i++) running.data[i].cb(running.data[i].ctx);
 		running.len = 0;
+		// What those callbacks made ready runs before the next batch: a
+		// thread that posts as fast as the main thread runs (a busy
+		// server's) would otherwise keep the ready queue waiting, and
+		// every task that ended with it (its coroutine, what it held)
+		// until the posts paused. running is empty, so the ready
+		// callbacks run as they would after the loop.
+		running_posted--;
+		ak_sched_run();
+		running_posted++;
 	}
 	running_posted--;
 	ak_sched_run();

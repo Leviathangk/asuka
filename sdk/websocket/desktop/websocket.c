@@ -673,7 +673,7 @@ static void let_go(sock *s) {
 // ---- Linux: libsoup 3, on GLib's main context ----
 
 static bool load_soup(void) {
-	return asuka_linux() && asuka_linux_load(ASUKA_LIB_SOUP) && G(soup_session_new) && G(soup_message_new) &&
+	return asuka_linux_glib() && asuka_linux_load(ASUKA_LIB_SOUP) && G(soup_session_new) && G(soup_message_new) &&
 	       G(soup_session_websocket_connect_async) && G(soup_session_websocket_connect_finish) && G(soup_websocket_connection_send_text) &&
 	       G(soup_websocket_connection_send_binary) && G(soup_websocket_connection_close) && G(soup_websocket_connection_get_close_code) &&
 	       G(soup_websocket_connection_get_state) && G(g_cancellable_new) && G(g_cancellable_cancel);

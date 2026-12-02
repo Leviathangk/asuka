@@ -380,7 +380,7 @@ done:
 
 // load_soup opens libsoup 3 (asuka_linux.def's SOUP functions), once.
 static bool load_soup(void) {
-	return asuka_linux() && asuka_linux_load(ASUKA_LIB_SOUP) && G(soup_session_new) && G(soup_message_new) && G(soup_session_send) &&
+	return asuka_linux_glib() && asuka_linux_load(ASUKA_LIB_SOUP) && G(soup_session_new) && G(soup_message_new) && G(soup_session_send) &&
 	       G(soup_message_get_status) && G(g_input_stream_read) && G(g_input_stream_close);
 }
 

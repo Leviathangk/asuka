@@ -92,15 +92,26 @@ bool asuka_linux_load(int lib) {
 	return ok;
 }
 
+// open_libs opens libs (n of them) and says whether GLib's stack is
+// there.
+static const asuka_linux_t *open_libs(const int *libs, size_t n) {
+	pthread_mutex_lock(&mu);
+	for (size_t i = 0; i < n; i++) open_lib(libs[i]);
+	bool ok = handles[ASUKA_LIB_GLIB] && handles[ASUKA_LIB_GOBJECT] && handles[ASUKA_LIB_GIO];
+	pthread_mutex_unlock(&mu);
+	return ok ? &asuka_linux_fns : NULL;
+}
+
 const asuka_linux_t *asuka_linux(void) {
 	// GLib's stack and the toolkit: what a GTK program has loaded already
 	// (the host's); a package's test program loads them here.
 	static const int libs[] = {ASUKA_LIB_GLIB, ASUKA_LIB_GOBJECT, ASUKA_LIB_GIO, ASUKA_LIB_CAIRO, ASUKA_LIB_PANGO, ASUKA_LIB_PANGOCAIRO, ASUKA_LIB_PANGOFT2, ASUKA_LIB_GTK, ASUKA_LIB_ADW};
-	pthread_mutex_lock(&mu);
-	for (size_t i = 0; i < sizeof libs / sizeof *libs; i++) open_lib(libs[i]);
-	bool ok = handles[ASUKA_LIB_GLIB] && handles[ASUKA_LIB_GOBJECT] && handles[ASUKA_LIB_GIO];
-	pthread_mutex_unlock(&mu);
-	return ok ? &asuka_linux_fns : NULL;
+	return open_libs(libs, sizeof libs / sizeof *libs);
+}
+
+const asuka_linux_t *asuka_linux_glib(void) {
+	static const int libs[] = {ASUKA_LIB_GLIB, ASUKA_LIB_GOBJECT, ASUKA_LIB_GIO};
+	return open_libs(libs, sizeof libs / sizeof *libs);
 }
 
 const char *asuka_linux_soname(int lib) { return lib >= 0 && lib < ASUKA_LIB_COUNT ? sonames[lib].names[0] : ""; }

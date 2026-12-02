@@ -1153,6 +1153,12 @@ typedef struct {
 // when GLib isn't there. A function this system's libraries lack is NULL.
 const asuka_linux_t *asuka_linux(void);
 
+// asuka_linux_glib is asuka_linux without the toolkit: GLib, GObject and
+// GIO only, what a program (no window) and the network's clients need
+// (GTK and libadwaita map a hundred more libraries). Their functions
+// alone are loaded until something calls asuka_linux().
+const asuka_linux_t *asuka_linux_glib(void);
+
 // G(name) is a function of asuka_linux's: it must be loaded (asuka_linux()
 // isn't NULL) first.
 #define G(name) (asuka_linux_fns.name)

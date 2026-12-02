@@ -191,7 +191,7 @@ int main(int argc, char **argv) {
 	memset(&cb, 0, sizeof cb);
 	asuka_native_callbacks(&cb);
 #if defined(__linux__)
-	if (asuka_linux() && G(g_main_loop_new) && G(g_main_loop_run) && G(g_idle_add_full)) {
+	if (asuka_linux_glib() && G(g_main_loop_new) && G(g_main_loop_run) && G(g_idle_add_full)) {
 		cb.post = glib_post;
 		int code = asuka_program_start(argc, argv, &cb);
 		if (code >= 0) return code;
