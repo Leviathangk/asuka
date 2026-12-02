@@ -22,6 +22,7 @@
 #include "std/std.h"
 #include "vm/vm.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,23 +58,42 @@ static char *updates(void) {
 	return d;
 }
 
+static char *read_stream(FILE *f, size_t *len) {
+	size_t cap = 4096, n = 0;
+	char *buf = malloc(cap + 1);
+	if (!buf) return NULL;
+	for (;;) {
+		size_t room = cap - n;
+		size_t got = fread(buf + n, 1, room, f);
+		n += got;
+		if (got < room) {
+			if (ferror(f)) goto failed;
+			break;
+		}
+		if (cap > (SIZE_MAX - 1) / 2) goto failed;
+		cap *= 2;
+		char *grown = realloc(buf, cap + 1);
+		if (!grown) goto failed;
+		buf = grown;
+	}
+	buf[n] = 0;
+	if (len) *len = n;
+	return buf;
+
+failed:
+	free(buf);
+	return NULL;
+}
+
+#if defined(AK_TEST)
+char *ak_ota_test_read_stream(FILE *f, size_t *len) { return read_stream(f, len); }
+#endif
+
 static char *read_all(const char *path, size_t *len) {
 	FILE *f = fopen(path, "rb");
 	if (!f) return NULL;
-	size_t cap = 4096, n = 0;
-	char *buf = malloc(cap + 1);
-	for (;;) {
-		if (n == cap) {
-			cap *= 2;
-			buf = realloc(buf, cap + 1);
-		}
-		size_t got = fread(buf + n, 1, cap - n, f);
-		if (!got) break;
-		n += got;
-	}
+	char *buf = read_stream(f, len);
 	fclose(f);
-	buf[n] = 0;
-	if (len) *len = n;
 	return buf;
 }
 

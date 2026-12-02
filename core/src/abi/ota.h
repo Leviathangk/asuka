@@ -40,4 +40,10 @@ void ak_ota_relaunch(void);
 // of the app running.
 int ak_abi_relaunch(ak_module *m);
 
+#if defined(AK_TEST)
+#include <stdio.h>
+// Reads without closing the stream, so tests can inject read errors.
+char *ak_ota_test_read_stream(FILE *f, size_t *len);
+#endif
+
 #endif
