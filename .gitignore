@@ -14,6 +14,7 @@ examples/*/dist/
 
 # The benchmarks' builds
 bench/*/dist/
+bench/*/*/dist/
 bench/compose/.gradle/
 bench/compose/app/build/
 bench/compose/build/

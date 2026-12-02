@@ -1,0 +1,116 @@
+// The users API (../README.md) on platform/http: its Router, std/json
+// and std/template. What ../go and ../roc serve too. `PORT=8080
+// ./dist/server-bench`.
+
+import platform/http
+import platform/os
+import std/template
+
+struct User {
+  id: int
+  name: string
+  email: string
+  age: int
+  active: bool
+  bio: string
+}
+
+struct NewUser {
+  name: string
+  email: string
+  age: int
+}
+
+struct Page {
+  total: int
+  users: [User]
+}
+
+struct UserPage {
+  user: User
+  related: [User]
+}
+
+struct Problem {
+  error: string
+}
+
+let pageSource = r"""<!DOCTYPE html><html><head><title>{{ user.name }}</title></head><body><h1>{{ user.name }}</h1><p>{{ user.bio }}</p><p>{{ user.email }}</p><ul>{% for u in related %}<li><a href="/users/{{ u.id }}">{{ u.name }}</a> ({{ u.age }})</li>{% endfor %}</ul></body></html>"""
+
+fn makeUsers(n: int) -> [User] {
+  var us: [User] = []
+  for i in 1..n {
+    us.push(User(id: i, name: "User {i}", email: "user{i}@example.com", age: 18 + (i * 7) % 60, active: i % 3 != 0, bio: "Likes <b>tea</b> & \"code\" #{i}"))
+  }
+  return us
+}
+
+fn clamp(n: int, lo: int, hi: int) -> int {
+  if n < lo {
+    return lo
+  }
+  if n > hi {
+    return hi
+  }
+  return n
+}
+
+fn queryInt(req: http.Request, name: string, fallback: int) -> int = req.query(name)?.toInt() ?? fallback
+
+fn notFound() -> http.Reply = http.Reply.json(Problem(error: "not found"), status: 404)
+
+fn findUser(users: [User], id: string) -> User? {
+  let n = id.toInt() ?? 0
+  if n < 1 || n > users.count() {
+    return none
+  }
+  return users[n - 1]
+}
+
+async fn main() throws {
+  let users = makeUsers(1000)
+  let page = try template.parse(pageSource, escape: .html)
+  let api = http.Router()
+    .get("/health", async req => http.Reply.text("ok"))
+    .get("/api/users", async req => {
+      let minAge = queryInt(req, "min_age", 0)
+      let offset = clamp(queryInt(req, "offset", 0), 0, 1000000)
+      let limit = clamp(queryInt(req, "limit", 20), 0, 100)
+      let matching = users.filter(u => u.age >= minAge)
+      let start = clamp(offset, 0, matching.count())
+      let end = clamp(start + limit, 0, matching.count())
+      return http.Reply.json(Page(total: matching.count(), users: matching.slice(start, end)))
+    })
+    .post("/api/users", async req => {
+      do {
+        let u = try req.json<NewUser>()
+        if u.name.isEmpty() || !u.email.contains("@") || u.age < 0 || u.age > 150 {
+          return http.Reply.json(Problem(error: "invalid user"), status: 400)
+        }
+        return http.Reply.json(User(id: 1001, name: u.name, email: u.email, age: u.age, active: true, bio: ""), status: 201)
+      } catch e {
+        return http.Reply.json(Problem(error: "invalid user"), status: 400)
+      }
+    })
+    .get("/api/users/:id", async req => {
+      if let u = findUser(users, req.param("id")) {
+        return http.Reply.json(u)
+      }
+      return notFound()
+    })
+    .get("/users/:id", async req => {
+      if let u = findUser(users, req.param("id")) {
+        var related: [User] = []
+        for k in 0..<10 {
+          related.push(users[(u.id + k) % 1000])
+        }
+        return http.Reply.html(try page.render(UserPage(user: u, related: related)))
+      }
+      return notFound()
+    })
+    .route("*", "/*rest", async req => notFound())
+  let port = (os.env("PORT") ?? "8080").toInt() ?? 8080
+  let s = try await http.serve(port, api.handler(), limits: http.Limits(connections: 1024))
+  print("listening on 127.0.0.1:{port}")
+  await s.wait()
+}
