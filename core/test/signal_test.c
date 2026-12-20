@@ -1694,4 +1694,129 @@ TEST(wsignal_unwatched) {
 	ak_owner_dispose(r);
 }
 
+// ---- Render effects dirtied by a user effect drain before the next user effect ----
+
+static struct {
+	isig tag, list;
+	imemo row_key;
+	ak_owner *row_owner;
+	int key_runs, row_runs;
+} rbu;
+
+static int rbu_key_fn(void *ctx) {
+	rbu.key_runs++;
+	int t = get(&rbu.tag);
+	int n = get(&rbu.list);
+	// Must never see the emptied list while the row is about to be disposed.
+	CHECK(n > 0);
+	return t * 10 + n;
+}
+static void rbu_row_user(void *ctx) {
+	mget(&rbu.row_key);
+	rbu.row_runs++;
+}
+static void rbu_row_build(void *ctx) {
+	imemo_init(&rbu.row_key, rbu_key_fn, NULL);
+	EFFECT(rbu_row_user, NULL);
+}
+static void rbu_parent_user(void *ctx) {
+	if (get(&rbu.tag) != 0) set(&rbu.list, 0);
+}
+static void rbu_render_for(void *ctx) {
+	int n = get(&rbu.list);
+	if (n == 0 && rbu.row_owner) {
+		ak_owner_dispose(rbu.row_owner);
+		rbu.row_owner = NULL;
+	} else if (n > 0 && !rbu.row_owner) {
+		rbu.row_owner = ak_owner_new();
+		ak_with_owner(rbu.row_owner, rbu_row_build, NULL);
+	}
+}
+static void rbu_build(void *ctx, ak_owner *root) {
+	EFFECT(rbu_parent_user, NULL);
+	RENDER(rbu_render_for, NULL);
+}
+
+TEST(user_effect_write_drains_render_before_next_user) {
+	memset(&rbu, 0, sizeof rbu);
+	rbu.list.v = 1;
+	ak_owner *r = ak_root(rbu_build, NULL);
+	CHECK_EQ_INT(rbu.key_runs, 1);
+	CHECK_EQ_INT(rbu.row_runs, 1);
+	// Changing tag queues both rbu_parent_user and rbu_row_user; the
+	// parent empties the list, which must run rbu_render_for and dispose
+	// rbu.row_owner before rbu_row_user checks its memo.
+	set(&rbu.tag, 1);
+	CHECK(rbu.row_owner == NULL);
+	CHECK_EQ_INT(rbu.key_runs, 1);
+	CHECK_EQ_INT(rbu.row_runs, 1);
+	ak_owner_dispose(r);
+}
+
+// Many user effects in one flush each dirtying a render effect must not
+// count as AK_MAX_PASSES passes.
+
+#define MANY_UR 150
+static struct {
+	isig trigger;
+	isig s[MANY_UR];
+	int render_runs, user_runs;
+} mur;
+
+static void mur_user(void *ctx) {
+	int i = (int)(intptr_t)ctx;
+	int v = get(&mur.trigger);
+	mur.user_runs++;
+	set(&mur.s[i], v);
+}
+static void mur_render(void *ctx) {
+	int i = (int)(intptr_t)ctx;
+	get(&mur.s[i]);
+	mur.render_runs++;
+}
+static void mur_build(void *ctx, ak_owner *root) {
+	for (int i = 0; i < MANY_UR; i++) {
+		RENDER(mur_render, (void *)(intptr_t)i);
+		EFFECT(mur_user, (void *)(intptr_t)i);
+	}
+}
+
+TEST(many_user_effects_dirtying_render_effects_do_not_loop) {
+	memset(&mur, 0, sizeof mur);
+	catch_panics();
+	ak_owner *r = ak_root(mur_build, NULL);
+	CHECK_EQ_INT(panics.n, 0);
+	CHECK_EQ_INT(mur.user_runs, MANY_UR);
+	CHECK_EQ_INT(mur.render_runs, MANY_UR);
+	set(&mur.trigger, 1);
+	CHECK_EQ_INT(panics.n, 0);
+	CHECK_EQ_INT(mur.user_runs, 2 * MANY_UR);
+	CHECK_EQ_INT(mur.render_runs, 2 * MANY_UR);
+	stop_catching_panics();
+	ak_owner_dispose(r);
+}
+
+// A render effect that keeps dirtying itself still panics as a loop.
+
+static isig rloop_a;
+static const ak_comp_info rloop_info = {.label = "rloop (signal_test.c)"};
+static void rloop_effect(void *ctx) {
+	ak_signal_note_write("rloop_a", 7);
+	set(&rloop_a, get(&rloop_a) + 1);
+}
+static void rloop_build(void *ctx, ak_owner *root) { ak_effect_new(rloop_effect, NULL, AK_EFFECT_RENDER, &rloop_info); }
+
+TEST(render_effect_infinite_loop_panics) {
+	rloop_a.v = 0;
+	catch_panics();
+	ak_owner *r = ak_root(rloop_build, NULL);
+	CHECK_EQ_INT(panics.n, 1);
+	CHECK(strstr(panics.msg, "100 passes") != NULL);
+	CHECK(strstr(panics.msg, "rloop_a") != NULL);
+	CHECK(!ak_signal_flushing());
+	stop_catching_panics();
+	ak_owner_dispose(r);
+	CHECK(!rloop_a.n.subs);
+}
+
 T_MAIN()

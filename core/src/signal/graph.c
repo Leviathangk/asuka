@@ -40,8 +40,10 @@ void ak_signal_graph_free(ak_graph *n) {
 		ak_free(l);
 		l = next;
 	}
-	ak_vec_free(&n->queue);
-	ak_vec_free(&n->running);
+	ak_vec_free(&n->render_queue);
+	ak_vec_free(&n->render_running);
+	ak_vec_free(&n->user_queue);
+	ak_vec_free(&n->user_running);
 	ak_free(n);
 }
 

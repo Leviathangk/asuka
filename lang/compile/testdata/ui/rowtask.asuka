@@ -1,0 +1,121 @@
+// A list row's task key reads a row field; when a parent task empties or
+// shrinks the list in the same pass, the list reconciles and disposes
+// removed rows (or updates kept rows' indices) before the row's task key
+// is evaluated.
+struct Cover {
+  key: string = ""
+  url: string = ""
+}
+
+component Cell(tag: string, url: string) {
+  state seen = ""
+  task("{tag}|{url}") { seen = url }
+  Text(seen)
+}
+
+component MountCell(url: string) {
+  state seen = ""
+  task(url) { seen = url }
+  Text(seen)
+}
+
+component CoverList {
+  state covers: [Cover] = [Cover(key: "1", url: "1.png")]
+  state tag = "a"
+  task(tag) {
+    if tag != "a" { covers = [] }
+  }
+  Column {
+    for c in covers key c.key { Cell(tag, c.url) }
+    Button("switch") { on press { tag = "b" } }
+  }
+}
+
+component MountEmptyList {
+  state covers: [Cover] = [Cover(key: "1", url: "1.png")]
+  task { covers = [] }
+  Column {
+    for c in covers key c.key { MountCell(c.url) }
+    Text("count {covers.count()}")
+  }
+}
+
+component ShrinkList {
+  state covers: [Cover] = [
+    Cover(key: "1", url: "1.png"),
+    Cover(key: "2", url: "2.png"),
+  ]
+  state tag = "a"
+  task(tag) {
+    if tag != "a" { covers = [Cover(key: "2", url: "2.png")] }
+  }
+  Column {
+    for c in covers key c.key { Cell(tag, c.url) }
+    Button("shrink") { on press { tag = "b" } }
+  }
+}
+
+component LazyCoverList {
+  state covers: [Cover] = [Cover(key: "1", url: "1.png")]
+  state tag = "a"
+  task(tag) {
+    if tag != "a" { covers = [] }
+  }
+  Column {
+    List {
+      height: 200
+      for c in covers key c.key { Cell(tag, c.url) }
+    }
+    Button("switch") { on press { tag = "b" } }
+    Button("clear") {
+      on press {
+        tag = "b"
+        covers = []
+      }
+    }
+  }
+}
+
+app { CoverList() }
+
+test "a row's task is re-keyed in the pass that empties its list" {
+  let ui = mount(CoverList())
+  await ui.idle()
+  ui.expect("1.png")
+  ui.tap("switch")
+  await ui.idle()
+  ui.expectNo("1.png")
+}
+
+test "a row's task on mount when parent task empties the list" {
+  let ui = mount(MountEmptyList())
+  await ui.idle()
+  ui.expect("count 0")
+  ui.expectNo("1.png")
+}
+
+test "a row's task when parent task shrinks and shifts the list" {
+  let ui = mount(ShrinkList())
+  await ui.idle()
+  ui.expect("1.png", "2.png")
+  ui.tap("shrink")
+  await ui.idle()
+  ui.expectNo("1.png")
+  ui.expect("2.png")
+}
+
+test "a lazy list row's task when parent task or handler empties the list" {
+  let ui = mount(LazyCoverList())
+  await ui.idle()
+  ui.expect("1.png")
+  ui.tap("switch")
+  await ui.idle()
+  ui.expectNo("1.png")
+
+  let ui2 = mount(LazyCoverList())
+  await ui2.idle()
+  ui2.expect("1.png")
+  ui2.tap("clear")
+  await ui2.idle()
+  ui2.expectNo("1.png")
+}

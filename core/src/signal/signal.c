@@ -324,11 +324,13 @@ bool ak_tracking(void) { return g->active != NULL; }
 
 bool ak_signal_in_memo(void) { return g->in_memo > 0; }
 
+static inline bool has_queued(void) { return g->render_queue.len || g->user_queue.len; }
+
 void ak_batch_begin(void) { g->batch_depth++; }
 
 void ak_batch_end(void) {
 	AK_ASSERT(g->batch_depth > 0);
-	if (--g->batch_depth == 0 && !g->flushing && g->queue.len) ak_sig_flush();
+	if (--g->batch_depth == 0 && !g->flushing && has_queued()) ak_sig_flush();
 }
 
 void ak_signal_batch(void (*fn)(void *ctx), void *ctx) {
@@ -343,7 +345,7 @@ int ak_batch_suspend(void) {
 	AK_ASSERT(!g->flushing);
 	int d = g->batch_depth;
 	g->batch_depth = 0;
-	if (d && g->queue.len) ak_sig_flush();
+	if (d && has_queued()) ak_sig_flush();
 	return d;
 }
 
@@ -365,13 +367,11 @@ void ak_sig_enqueue(ak_comp *e) {
 	e->node.flags |= AK_F_QUEUED;
 	g->enqueued++;  // a count, not a branch: what a write runs (wide-fanout)
 	ak_owner_retain(&e->owner);
-	ak_vec_push(&g->queue, e);
+	ak_vec_push((e->node.flags & AK_F_RENDER) ? &g->render_queue : &g->user_queue, e);
 }
 
-// Render effects first, then creation order.
-static inline uint64_t order(const ak_comp *c) {
-	return (c->node.flags & AK_F_RENDER ? 0 : 1ull << 63) | c->seq;
-}
+// Creation order within each tier (render effects run before user effects).
+static inline uint64_t order(const ak_comp *c) { return c->seq; }
 
 static void sift(ak_comp **a, size_t i, size_t n) {
 	for (;;) {
@@ -408,13 +408,42 @@ static void sort_effects(ak_comp **a, size_t n) {
 	}
 }
 
-static void drop_queue(void) {
-	for (uint32_t i = 0; i < g->queue.len; i++) {
-		ak_comp *e = g->queue.data[i];
+static void drop_vec(ak_comp_vec *v) {
+	for (uint32_t i = 0; i < v->len; i++) {
+		ak_comp *e = v->data[i];
+		if (!e) continue;
+		v->data[i] = NULL;
 		e->node.flags &= ~(uint32_t)AK_F_QUEUED;
 		ak_owner_release(&e->owner);
 	}
-	g->queue.len = 0;
+	v->len = 0;
+}
+
+static void drop_queues(void) {
+	drop_vec(&g->render_queue);
+	drop_vec(&g->render_running);
+	drop_vec(&g->user_queue);
+	drop_vec(&g->user_running);
+}
+
+static void loop_panic(const ak_comp_vec *q) {
+	// The effect to name: one that wrote a state it named, the
+	// loop's writer, else the first.
+	ak_comp *e = q->data[0];
+	for (uint32_t i = 0; i < q->len; i++)
+		if (q->data[i]->wrote) {
+			e = q->data[i];
+			break;
+		}
+	char d[256];
+	ak_sig_describe(e, d, sizeof d);
+	const char *wrote = e->wrote;
+	int len = (int)e->wrote_len;
+	drop_queues();
+	diag_clear();
+	g->flushing = false;
+	if (wrote) ak_sig_panic("effect-loop", "signal: %s is still writing %.*s after %d passes (an infinite loop?)", d, len, wrote, AK_MAX_PASSES);
+	else ak_sig_panic("effect-loop", "signal: effects still dirty after %d passes (an infinite loop?), e.g. %s", AK_MAX_PASSES, d);
 }
 
 // diag_render_run checks a render effect about to run: one that ran in
@@ -444,17 +473,17 @@ static void diag_render_run(ak_comp *e, const diag_write *ws, uint32_t nw) {
 	e->diag_flush = g->flush_id + 1;
 }
 
-// run_pass runs the effects of a pass, in g->running's order; with diag,
-// it checks each binding as it runs (inlined twice: the check costs the
-// pass without it nothing).
-static AK_ALWAYS_INLINE void run_pass(bool diag, const diag_write *ws, uint32_t nw) {
-	for (uint32_t i = 0; i < g->running.len; i++) {
-		ak_comp *e = g->running.data[i];
-		g->running.data[i] = NULL;
+// run_render_pass runs the render effects of a pass, in g->render_running's
+// order; with diag, it checks each binding as it runs (inlined twice: the
+// check costs the pass without it nothing).
+static AK_ALWAYS_INLINE void run_render_pass(bool diag, const diag_write *ws, uint32_t nw) {
+	for (uint32_t i = 0; i < g->render_running.len; i++) {
+		ak_comp *e = g->render_running.data[i];
+		g->render_running.data[i] = NULL;
 		uint32_t f = e->node.flags &= ~(uint32_t)AK_F_QUEUED;
 		if (!(f & AK_F_DISPOSED)) {
 			if ((f & AK_F_DIRTY) || ((f & AK_F_PENDING) && ak_sig_check_dirty(e))) {
-				if (diag && (f & AK_F_RENDER)) diag_render_run(e, ws, nw);
+				if (diag) diag_render_run(e, ws, nw);
 				effect_update(e);
 			} else {
 				e->node.flags &= ~(uint32_t)AK_F_PENDING;
@@ -464,58 +493,86 @@ static AK_ALWAYS_INLINE void run_pass(bool diag, const diag_write *ws, uint32_t 
 	}
 }
 
+// drain_render runs all queued render effects until none remain, so view
+// trees (such as keyed for loops and conditionals) reconcile and dispose
+// removed owners before any subsequent user effect runs.
+static bool drain_render(void) {
+	for (int pass = 0; g->render_queue.len; pass++) {
+		if (pass == AK_MAX_PASSES) {
+			loop_panic(&g->render_queue);
+			return false;
+		}
+		ak_comp_vec t = g->render_running;
+		g->render_running = g->render_queue;
+		g->render_queue = t;
+		g->render_queue.len = 0;
+		sort_effects(g->render_running.data, g->render_running.len);
+		// The pass, with the diagnostics' check or without: one branch
+		// here, none per effect.
+		if (AK_UNLIKELY(ak_diag_enabled)) {
+			// The bindings this pass runs again were dirtied by the
+			// last pass's writes: the user effect that made them.
+			diag_write ws[AK_DIAG_WRITES];
+			uint32_t nw = diag_take(ws);
+			run_render_pass(true, ws, nw);
+			diag_release(ws);
+		} else {
+			run_render_pass(false, NULL, 0);
+		}
+		g->render_running.len = 0;
+	}
+	return true;
+}
+
+static bool run_user_pass(void) {
+	for (uint32_t i = 0; i < g->user_running.len; i++) {
+		ak_comp *e = g->user_running.data[i];
+		g->user_running.data[i] = NULL;
+		uint32_t f = e->node.flags &= ~(uint32_t)AK_F_QUEUED;
+		bool ran = false;
+		if (!(f & AK_F_DISPOSED)) {
+			if ((f & AK_F_DIRTY) || ((f & AK_F_PENDING) && ak_sig_check_dirty(e))) {
+				effect_update(e);
+				ran = true;
+			} else {
+				e->node.flags &= ~(uint32_t)AK_F_PENDING;
+			}
+		}
+		ak_owner_release(&e->owner);
+		if (ran && g->render_queue.len && !drain_render()) return false;
+	}
+	return true;
+}
+
 void ak_sig_flush(void) {
 	g->flushing = true;
 	diag_clear();
 	for (int round = 0;; round++) {
-		for (int pass = 0; g->queue.len; pass++) {
+		for (int pass = 0; has_queued(); pass++) {
+			if (!drain_render()) return;
+			if (!g->user_queue.len) break;
 			if (pass == AK_MAX_PASSES) {
-				// The effect to name: one that wrote a state it named, the
-				// loop's writer, else the first.
-				ak_comp *e = g->queue.data[0];
-				for (uint32_t i = 0; i < g->queue.len; i++)
-					if (g->queue.data[i]->wrote) {
-						e = g->queue.data[i];
-						break;
-					}
-				char d[256];
-				ak_sig_describe(e, d, sizeof d);
-				const char *wrote = e->wrote;
-				int len = (int)e->wrote_len;
-				drop_queue();
-				g->flushing = false;
-				if (wrote) ak_sig_panic("effect-loop", "signal: %s is still writing %.*s after %d passes (an infinite loop?)", d, len, wrote, AK_MAX_PASSES);
-				else ak_sig_panic("effect-loop", "signal: effects still dirty after %d passes (an infinite loop?), e.g. %s", AK_MAX_PASSES, d);
+				loop_panic(&g->user_queue);
 				return;
 			}
-			ak_comp_vec t = g->running;
-			g->running = g->queue;
-			g->queue = t;
-			g->queue.len = 0;
-			sort_effects(g->running.data, g->running.len);
-			// The pass, with the diagnostics' check or without: one branch
-			// here, none per effect.
-			if (AK_UNLIKELY(ak_diag_enabled)) {
-				// The bindings this pass runs again were dirtied by the
-				// last pass's writes: the user effect that made them.
-				diag_write ws[AK_DIAG_WRITES];
-				uint32_t nw = diag_take(ws);
-				run_pass(true, ws, nw);
-				diag_release(ws);
-			} else {
-				run_pass(false, NULL, 0);
-			}
-			g->running.len = 0;
+			ak_comp_vec t = g->user_running;
+			g->user_running = g->user_queue;
+			g->user_queue = t;
+			g->user_queue.len = 0;
+			sort_effects(g->user_running.data, g->user_running.len);
+			if (!run_user_pass()) return;
+			g->user_running.len = 0;
 		}
 		if (!g->after_flush) break;
 		if (round == AK_MAX_PASSES) {
-			drop_queue();
+			drop_queues();
+			diag_clear();
 			g->flushing = false;
 			ak_sig_panic("effect-loop", "signal: the after-flush hook dirtied effects %d times (an infinite loop?)", AK_MAX_PASSES);
 			return;
 		}
 		g->after_flush(g->after_flush_ctx);
-		if (!g->queue.len) break;
+		if (!has_queued()) break;
 	}
 	diag_clear();
 	// What runs from now on (a batch's new bindings, at once) is the next

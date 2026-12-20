@@ -104,7 +104,8 @@ typedef struct ak_graph {
 	bool flushing;
 	ak_link *free_links; // chained through next_dep
 	uint64_t seq;
-	ak_comp_vec queue, running;
+	ak_comp_vec render_queue, render_running;
+	ak_comp_vec user_queue, user_running;
 	void (*after_flush)(void *ctx);
 	void *after_flush_ctx;
 	ak_error_fn on_error;
