@@ -34,7 +34,10 @@ import java.nio.ByteBuffer
  * borrow them (a recreated Activity takes over the existing tree).
  * Everything runs on the main thread.
  */
-class AsukaRuntime private constructor(val app: Application) : AsukaOpHandler {
+class AsukaRuntime internal constructor(
+    val app: Application,
+    private val deliver: (ByteArray) -> Unit = AsukaNative::event,
+) : AsukaOpHandler {
     companion object {
         @SuppressLint("StaticFieldLeak")
         @Volatile private var instance: AsukaRuntime? = null
@@ -304,6 +307,8 @@ class AsukaRuntime private constructor(val app: Application) : AsukaOpHandler {
     /** Runs f on the main thread, later (a module's reply from any thread). */
     fun onMain(f: () -> Unit) { main.post(f) }
     private var depth = 0
+    /** Whether the host is inside a call into the core (send queues instead of re-entering). */
+    internal val inCore: Boolean get() = depth > 0
     private val pendingLists = ArrayList<AsukaList>()
     private val pendingEvents = ArrayList<ByteArray>()
     private var draining = false
@@ -373,7 +378,7 @@ class AsukaRuntime private constructor(val app: Application) : AsukaOpHandler {
                     for (l in lists) l.applyPending()
                 } else {
                     val e = pendingEvents.removeAt(0)
-                    enter { AsukaNative.event(e) }
+                    enter { deliver(e) }
                 }
             }
             updateBack()
@@ -388,7 +393,7 @@ class AsukaRuntime private constructor(val app: Application) : AsukaOpHandler {
             pendingEvents.add(bytes)
             return
         }
-        enter { AsukaNative.event(bytes) }
+        enter { deliver(bytes) }
     }
 
     fun updateBack() {

@@ -82,6 +82,7 @@ class AsukaScreen(context: Context, val nodeID: Int, private val rt: AsukaRuntim
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(reportLater)
         super.onDetachedFromWindow()
         bottom.detached()
         focusWatch?.let { (o, l) -> if (o.isAlive) o.removeOnGlobalFocusChangeListener(l) }
@@ -139,11 +140,15 @@ class AsukaScreen(context: Context, val nodeID: Int, private val rt: AsukaRuntim
     /** The keyboard's height over the window as it animates, in px; -1: as the window's insets say. */
     var ime = -1
     private var lastEnv: AsukaEnvironment? = null
+    private val reportLater = Runnable { report() }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         bottom.layout(r - l, b - t)
-        report()
+        // Inside an Android layout pass (not a flush), report after it:
+        // entering the core here can remove or reorder a sibling in the
+        // parent's layoutChildren / onLayout loop.
+        if (rt.inCore) report() else { removeCallbacks(reportLater); post(reportLater) }
     }
 
     /**
