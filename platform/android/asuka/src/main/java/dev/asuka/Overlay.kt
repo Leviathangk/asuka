@@ -72,6 +72,8 @@ class AsukaOverlay(context: Context, private val rt: AsukaRuntime, val nodeID: I
         isFocusable = false
     }
 
+    private val reportLater = Runnable { report() }
+
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         rt.nodes[nodeID]?.let { rt.reportAnchor(it) }
         true
@@ -83,13 +85,17 @@ class AsukaOverlay(context: Context, private val rt: AsukaRuntime, val nodeID: I
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(reportLater)
         viewTreeObserver.removeOnPreDrawListener(preDraw)
         super.onDetachedFromWindow()
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        report()
+        // Inside an Android layout pass (not a flush), report after it:
+        // entering the core here can remove or reorder a sibling in the
+        // parent's layoutChildren loop.
+        if (rt.inCore) report() else { removeCallbacks(reportLater); post(reportLater) }
     }
 
     /** Its environment: its root's size and safe area, the keyboard over it. */
