@@ -441,6 +441,8 @@ static void send_order(list_t *st, bool sections) {
 
 // update sends the new item IDs (the host diffs them), unless they're
 // what it was sent last, and updates the rows that are bound.
+static void unbind_cell(list_t *st, uint32_t i);
+
 static void update(list_t *st, ak_arr *list) {
 	uint32_t n = list ? list->len : 0;
 	ak_kind ik = list ? ak_arr_kind(list) : AK_K_INT;
@@ -501,13 +503,20 @@ static void update(list_t *st, ak_arr *list) {
 	st->ids = st->next_ids, st->ids_cap = st->next_cap;
 	st->next_ids = t, st->next_cap = c;
 	if (st->next_ids) memset(st->next_ids, 0, st->next_cap * sizeof(lid));
-	for (uint32_t i = 0; i < st->cells.len; i++) {
+	for (uint32_t i = 0; i < st->cells.len;) {
 		lcell *c = st->cells.data[i];
-		if (c->header) continue;  // a section's ID keeps its key; the host rebinds the rest
+		if (c->header) {
+			i++;
+			continue;  // a section's ID keeps its key; the host rebinds the rest
+		}
 		lid *x = find_id(st->ids, st->ids_cap, c->row.key, c->row.hash, st->key_kind);
-		if (!x->hash) continue;
+		if (!x->hash) {
+			unbind_cell(st, i);
+			continue;
+		}
 		if (st->over_path) ak_row_move(&c->row, ak_arr_vals(list)[x->index], ik, x->index);
 		else ak_row_update(&c->row, ak_arr_vals(list)[x->index], ik, x->index);
+		i++;
 	}
 }
 
@@ -573,8 +582,6 @@ static void items_run(void *ctx) {
 	ak_untrack(update_fn, &u);
 	ak_release(v.p);
 }
-
-static void unbind_cell(list_t *st, uint32_t i);
 
 // The List's rows go with what owns it: their owners, and their views,
 // which the hosts keep by ID until they're destroyed (the cells are the
