@@ -1038,12 +1038,12 @@ func (c *Checker) pattern(p syntax.Pattern, t Type, kind VarKind) {
 		for i, a := range p.Alts {
 			c.scope = NewScope(saved)
 			c.pattern(a, t, kind)
-			if len(c.scope.names) > 0 {
+			if c.scope.lenLocal() > 0 {
 				binds = true
 				if i == 0 {
-					for _, o := range c.scope.names {
+					c.scope.forEachLocal(func(_ string, o Object) {
 						saved.Insert(o)
-					}
+					})
 				}
 			}
 		}

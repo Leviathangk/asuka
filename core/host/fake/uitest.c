@@ -948,7 +948,9 @@ static float bind_row(bind_ctx *b, int64_t i) {
 		b->changed = true;
 	} else {
 		c = st->cells.data[j].cell;
-		if (b->stale) ak_fake_bind(b->a->f, b->list, i, c);
+		if (b->stale && (b->list->items.len == 0 || (uint64_t)i >= st->items.len || (uint64_t)i >= b->list->items.len ||
+		                 st->items.data[i] != b->list->items.data[i]))
+			ak_fake_bind(b->a->f, b->list, i, c);
 	}
 	return c->frame[3];
 }
@@ -965,8 +967,6 @@ static bool sync_list(ak_uitest *a, ak_fake_view *list) {
 	int64_t count = ak_fake_list_count(a->f, list);
 	bind_ctx b = {a, st, list, count != st->count || !items_equal(st, list), false};
 	st->count = count;
-	st->items.len = 0;
-	for (uint32_t i = 0; i < list->items.len; i++) ak_vec_push(&st->items, list->items.data[i]);
 	float height = list->frame[3] > 0 ? list->frame[3] : a->f->env.height;
 	int64_t cols = ak_fake_int(list, AK_PROP_LIST_COLUMNS);
 	if (cols < 1) cols = 1;
@@ -991,6 +991,14 @@ static bool sync_list(ak_uitest *a, ak_fake_view *list) {
 			for (int64_t i = hi; i < end; i++) h = ak_maxf(h, bind_row(&b, i));
 			filled += h;
 			hi = end;
+		}
+	}
+	if (b.stale) {
+		st->items.len = 0;
+		if (list->items.len) {
+			ak_vec_reserve(&st->items, list->items.len);
+			memcpy(st->items.data, list->items.data, list->items.len * sizeof(int64_t));
+			st->items.len = list->items.len;
 		}
 	}
 	for (uint32_t j = 0; j < st->cells.len;) {

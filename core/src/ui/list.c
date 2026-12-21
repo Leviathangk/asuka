@@ -333,6 +333,16 @@ static ak_val key_at(list_t *st, int64_t i) {
 }
 
 static ak_val key_of(list_t *st, ak_val item, int64_t i) {
+	if (st->key_fields) {
+		ak_val v = item;
+		for (uint16_t j = 0; j < st->key_nf; j++) {
+			ak_struct *s = v.p;
+			if (!s) break;
+			v = s->f[st->key_fields[j]];
+		}
+		ak_retain_val(v, st->key_kind);
+		return v;
+	}
 	if (!st->key) return (ak_val){.i = i};
 	ak_val args[2] = {item, {.i = i}};  // the key's function takes (item, index)
 	return ak_call(st->key, args, 2);
@@ -427,8 +437,16 @@ static void send_order(list_t *st, bool sections) {
 	ak_view *e = st->e;
 	uint32_t n = st->order.len;
 	ak_buf *b = ak_batch_command_begin(e->r->batch, e->id, AK_CMD_LIST_UPDATE);
+	ak_buf_reserve(b, 4 + (size_t)n * 8 + (sections ? 4 + (size_t)st->sections.len * 12 : 0));
 	ak_buf_u32(b, n);
-	for (uint32_t i = 0; i < n; i++) ak_buf_u64(b, (uint64_t)st->order.data[i]);
+	if (n) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+		memcpy(b->data + b->len, st->order.data, (size_t)n * 8);
+		b->len += (size_t)n * 8;
+#else
+		for (uint32_t i = 0; i < n; i++) ak_buf_u64(b, (uint64_t)st->order.data[i]);
+#endif
+	}
 	if (sections) {
 		ak_buf_u32(b, st->sections.len);
 		for (uint32_t i = 0; i < st->sections.len; i++) {
@@ -443,9 +461,104 @@ static void send_order(list_t *st, bool sections) {
 // what it was sent last, and updates the rows that are bound.
 static void unbind_cell(list_t *st, uint32_t i);
 
+static void free_last_keys(list_t *st) {
+	for (uint32_t i = 0; i < st->last_keys.len; i++) ak_release_val(st->last_keys.data[i], st->key_kind);
+	st->last_keys.len = 0;
+}
+
+static void sync_cells(list_t *st, ak_arr *list, ak_kind ik) {
+	for (uint32_t i = 0; i < st->cells.len;) {
+		lcell *c = st->cells.data[i];
+		if (c->header) {
+			i++;
+			continue;  // a section's ID keeps its key; the host rebinds the rest
+		}
+		lid *x = st->ids_count ? find_id(st->ids, st->ids_cap, c->row.key, c->row.hash, st->key_kind) : NULL;
+		if (!x || !x->hash) {
+			unbind_cell(st, i);
+			continue;
+		}
+		if (st->over_path) ak_row_move(&c->row, ak_arr_vals(list)[x->index], ik, x->index);
+		else ak_row_update(&c->row, ak_arr_vals(list)[x->index], ik, x->index);
+		i++;
+	}
+}
+
 static void update(list_t *st, ak_arr *list) {
 	uint32_t n = list ? list->len : 0;
 	ak_kind ik = list ? ak_arr_kind(list) : AK_K_INT;
+
+	// Fast path 1: clear to empty without allocating/zeroing next_ids.
+	if (n == 0) {
+		st->order.len = 0;
+		if (st->over_path) {
+			st->n = 0;
+			st->ik = ik;
+		} else {
+			ak_retain(list);
+			ak_release(st->list);
+			st->list = list;
+		}
+		bool sections = make_sections(st, 0);
+		st->has_sections = sections;
+		if (st->tbl) ak_tbl_items(st);
+		if (!same_as_sent(st, sections)) send_order(st, sections);
+		if (st->tbl) ak_tbl_items_sent(st);
+		if (st->ids_count) {
+			free_ids(st->ids, st->ids_cap, st->key_kind);
+			memset(st->ids, 0, st->ids_cap * sizeof(lid));
+			st->ids_count = 0;
+		}
+		st->has_dups = false;
+		free_last_keys(st);
+		sync_cells(st, list, ik);
+		return;
+	}
+
+	// Fast path 2: same length over path without sections/tables/duplicates:
+	// detect identical key order or pure 2-row swap in O(n) without hashing.
+	if (st->over_path && !st->tbl && !st->has_dups && !st->has_sections && n == st->last_keys.len &&
+	    !closure_key(st->e, AK_KEY_LIST_SECTION)) {
+		uint32_t head = 0;
+		while (head < n && ak_val_eq(st->last_keys.data[head], st->keys.data[head], st->key_kind)) head++;
+		if (head == n) {
+			st->n = n;
+			st->ik = ik;
+			sync_cells(st, list, ik);
+			return;
+		}
+		uint32_t tail = 0;
+		while (tail < n - head && ak_val_eq(st->last_keys.data[n - 1 - tail], st->keys.data[n - 1 - tail], st->key_kind)) tail++;
+		uint32_t a = head, b = n - 1 - tail;
+		if (a < b && ak_val_eq(st->last_keys.data[a], st->keys.data[b], st->key_kind) &&
+		    ak_val_eq(st->last_keys.data[b], st->keys.data[a], st->key_kind)) {
+			bool pure_swap = true;
+			for (uint32_t i = a + 1; i < b; i++) {
+				if (!ak_val_eq(st->last_keys.data[i], st->keys.data[i], st->key_kind)) {
+					pure_swap = false;
+					break;
+				}
+			}
+			if (pure_swap) {
+				int64_t tid = st->order.data[a];
+				st->order.data[a] = st->order.data[b];
+				st->order.data[b] = tid;
+				ak_val tk = st->last_keys.data[a];
+				st->last_keys.data[a] = st->last_keys.data[b];
+				st->last_keys.data[b] = tk;
+				lid *la = find_id(st->ids, st->ids_cap, st->last_keys.data[a], hash_of(st->last_keys.data[a], st->key_kind), st->key_kind);
+				if (la->hash) la->index = a;
+				lid *lb = find_id(st->ids, st->ids_cap, st->last_keys.data[b], hash_of(st->last_keys.data[b], st->key_kind), st->key_kind);
+				if (lb->hash) lb->index = b;
+				st->n = n;
+				st->ik = ik;
+				if (!same_as_sent(st, false)) send_order(st, false);
+				sync_cells(st, list, ik);
+				return;
+			}
+		}
+	}
+
 	uint32_t need = 16;
 	while (need < n * 2) need *= 2;
 	if (st->next_cap < need) {
@@ -458,6 +571,8 @@ static void update(list_t *st, ak_arr *list) {
 	// The IDs first: a key that throws leaves the list as it was.
 	st->order.len = 0;
 	ak_vec_reserve(&st->order, n);
+	uint32_t next_count = 0;
+	bool dups = false;
 	for (uint32_t i = 0; i < n; i++) {
 		ak_val k;
 		if (st->over_path) {
@@ -468,19 +583,20 @@ static void update(list_t *st, ak_arr *list) {
 		}
 		if (ak_error_pending()) {
 			free_ids(st->next_ids, st->next_cap, st->key_kind);
-			memset(st->next_ids, 0, st->next_cap * sizeof(lid));
 			return;
 		}
 		uint32_t h = hash_of(k, st->key_kind);
-		lid *old = st->ids ? find_id(st->ids, st->ids_cap, k, h, st->key_kind) : NULL;
+		lid *old = st->ids_count ? find_id(st->ids, st->ids_cap, k, h, st->key_kind) : NULL;
 		int64_t id = old && old->hash ? old->id : ++st->next;
 		lid *slot = find_id(st->next_ids, st->next_cap, k, h, st->key_kind);
 		if (slot->hash) {
 			// A duplicate key gets its own ID.
 			id = ++st->next;
+			dups = true;
 			ak_release_val(k, st->key_kind);
 		} else {
 			*slot = (lid){k, h, id, i};
+			next_count++;
 		}
 		st->order.data[st->order.len++] = id;
 	}
@@ -497,27 +613,26 @@ static void update(list_t *st, ak_arr *list) {
 	if (st->tbl) ak_tbl_items(st);  // an Outline's levels, a Table's selection, before the IDs go
 	if (!same_as_sent(st, sections)) send_order(st, sections);
 	if (st->tbl) ak_tbl_items_sent(st);  // the selection of the rows as they are now
-	free_ids(st->ids, st->ids_cap, st->key_kind);
+	if (st->ids_count) free_ids(st->ids, st->ids_cap, st->key_kind);
 	lid *t = st->ids;
 	uint32_t c = st->ids_cap;
 	st->ids = st->next_ids, st->ids_cap = st->next_cap;
 	st->next_ids = t, st->next_cap = c;
-	if (st->next_ids) memset(st->next_ids, 0, st->next_cap * sizeof(lid));
-	for (uint32_t i = 0; i < st->cells.len;) {
-		lcell *c = st->cells.data[i];
-		if (c->header) {
-			i++;
-			continue;  // a section's ID keeps its key; the host rebinds the rest
+	st->ids_count = next_count;
+	st->has_dups = dups;
+	// Record ordered keys for O(n) swap/same fast paths on subsequent updates.
+	free_last_keys(st);
+	if (st->over_path && !st->tbl && !sections && !dups) {
+		ak_vec_reserve(&st->last_keys, n);
+		for (uint32_t j = 0; j < st->ids_cap; j++) {
+			if (!st->ids[j].hash) continue;
+			ak_val k = st->ids[j].key;
+			ak_retain_val(k, st->key_kind);
+			st->last_keys.data[st->ids[j].index] = k;
 		}
-		lid *x = find_id(st->ids, st->ids_cap, c->row.key, c->row.hash, st->key_kind);
-		if (!x->hash) {
-			unbind_cell(st, i);
-			continue;
-		}
-		if (st->over_path) ak_row_move(&c->row, ak_arr_vals(list)[x->index], ik, x->index);
-		else ak_row_update(&c->row, ak_arr_vals(list)[x->index], ik, x->index);
-		i++;
+		st->last_keys.len = n;
 	}
+	sync_cells(st, list, ik);
 }
 
 typedef struct {
@@ -549,15 +664,28 @@ static void path_run(list_t *st) {
 	uint32_t n = list ? list->len : 0;
 	free_keys(st);
 	ak_vec_reserve(&st->keys, n);
-	for (uint32_t i = 0; i < n; i++) {
-		ak_val k = ak_fsrc_key(&st->src, list, i, st->key_kind);
-		if (ak_error_pending()) {
-			free_keys(st);
-			ak_release(list);
-			ak_raise(ak_error_take());
-			return;
+	if (n && st->src.by_field && st->src.nf == 1) {
+		uint16_t f0 = st->src.fields[0];
+		ak_val *vals = ak_arr_vals(list);
+		ak_kind kk = st->key_kind;
+		for (uint32_t i = 0; i < n; i++) {
+			ak_struct *item = vals[i].p;
+			ak_val k = item ? item->f[f0] : (ak_val){0};
+			ak_retain_val(k, kk);
+			st->keys.data[i] = k;
 		}
-		st->keys.data[st->keys.len++] = k;
+		st->keys.len = n;
+	} else {
+		for (uint32_t i = 0; i < n; i++) {
+			ak_val k = ak_fsrc_key(&st->src, list, i, st->key_kind);
+			if (ak_error_pending()) {
+				free_keys(st);
+				ak_release(list);
+				ak_raise(ak_error_take());
+				return;
+			}
+			st->keys.data[st->keys.len++] = k;
+		}
 	}
 	update_ctx u = {st, list};
 	ak_untrack(update_fn, &u);
@@ -594,11 +722,15 @@ static void items_drop(void *ctx) {
 	ak_vec_free(&st->sent_ids);
 	ak_vec_free(&st->sent_secs);
 	st->sent = false;
-	free_ids(st->ids, st->ids_cap, st->key_kind);
+	if (st->ids_count) free_ids(st->ids, st->ids_cap, st->key_kind);
 	ak_free(st->ids);
 	ak_free(st->next_ids);
 	st->ids = st->next_ids = NULL;
 	st->ids_cap = st->next_cap = 0;
+	st->ids_count = 0;
+	st->has_dups = false;
+	free_last_keys(st);
+	ak_vec_free(&st->last_keys);
 	ak_release_val(st->start_key, st->key_kind);
 	st->started = false;
 	ak_release(st->list);
@@ -609,6 +741,9 @@ static void items_drop(void *ctx) {
 		ak_fsrc_free(&st->src);
 		st->over_path = false;
 	}
+	ak_free(st->key_fields);
+	st->key_fields = NULL;
+	st->key_nf = 0;
 	ak_release(st->items);
 	ak_release(st->key);
 	ak_release(st->row);
@@ -632,7 +767,15 @@ void ak_list_start(ak_view *v, ak_closure *items, ak_closure *key, void *acc, ak
 	if (st->items || st->over_path) ak_panic("ui: a %s has one for", v->el ? ak_el_names[v->el] : v->cls->name);
 	ak_retain(v);  // the effect's
 	st->items = ak_retain(items);
-	st->key = ak_retain(key);
+	if (key && ((ak_obj *)key)->tag == AK_TAG_STR) {
+		ak_str *kf = (ak_str *)key;
+		st->key_nf = (uint16_t)(kf->len / 3);
+		st->key_fields = ak_alloc(sizeof(uint16_t) * (st->key_nf ? st->key_nf : 1));
+		for (uint16_t j = 0; j < st->key_nf; j++)
+			st->key_fields[j] = (uint16_t)((uint8_t)kf->data[3 * j + 1] | (uint8_t)kf->data[3 * j + 2] << 8);
+	} else {
+		st->key = ak_retain(key);
+	}
 	st->row = ak_retain(row);
 	st->key_kind = key || pkey.p ? key_kind : AK_K_INT;
 	if (acc) {

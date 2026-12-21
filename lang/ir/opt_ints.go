@@ -3,6 +3,8 @@ package ir
 import (
 	"math"
 	"math/bits"
+
+	bc "github.com/egoist/asuka/lang/bytecode"
 )
 
 // The sized integers' arithmetic as the VM does it (core/src/rt/rt.h's
@@ -78,12 +80,12 @@ func intMul(a, b int64, t int) (int64, bool) {
 
 // sizedEval is what an instruction of the sized integers computes from
 // x and y, false when it would throw (the VM throws as it runs).
-func sizedEval(name string, x, y int64, t int) (int64, bool) {
+func sizedEval(op bc.Op, x, y int64, t int) (int64, bool) {
 	vt, ct := t&15, t>>4
-	switch name {
-	case "ADDN", "SUBN":
+	switch op {
+	case opADDN, opSUBN:
 		if vt == intU64 {
-			if name == "ADDN" {
+			if op == opADDN {
 				r, c := bits.Add64(uint64(x), uint64(y), 0)
 				return int64(r), c == 0
 			}
@@ -92,7 +94,7 @@ func sizedEval(name string, x, y int64, t int) (int64, bool) {
 		}
 		var r int64
 		var of bool
-		if name == "ADDN" {
+		if op == opADDN {
 			r = x + y
 			of = (x >= 0) == (y >= 0) && (r >= 0) != (x >= 0)
 		} else {
@@ -100,31 +102,31 @@ func sizedEval(name string, x, y int64, t int) (int64, bool) {
 			of = (x >= 0) != (y >= 0) && (r >= 0) != (x >= 0)
 		}
 		return r, !of && intWrap(r, vt) == r
-	case "MULN":
+	case opMULN:
 		return intMul(x, y, vt)
-	case "DIVN", "MODN":
+	case opDIVN, opMODN:
 		if y == 0 {
 			return 0, false
 		}
 		if !intSigned(vt) {
-			if name == "DIVN" {
+			if op == opDIVN {
 				return int64(uint64(x) / uint64(y)), true
 			}
 			return int64(uint64(x) % uint64(y)), true
 		}
 		if y == -1 {
-			if name == "MODN" {
+			if op == opMODN {
 				return 0, true
 			}
 			return -x, x != intMin(vt)
 		}
-		if name == "DIVN" {
+		if op == opDIVN {
 			return x / y, true
 		}
 		return x % y, true
-	case "NEGN":
+	case opNEGN:
 		return -x, x != intMin(vt)
-	case "POWN", "POWI":
+	case opPOWN, opPOWI:
 		if y < 0 && ct != intU64 {
 			return 0, false
 		}
@@ -157,12 +159,12 @@ func sizedEval(name string, x, y int64, t int) (int64, bool) {
 				return 0, false
 			}
 		}
-	case "SHLN", "SHRN":
+	case opSHLN, opSHRN:
 		if y < 0 && ct != intU64 {
 			return 0, false
 		}
 		n := uint64(y)
-		if name == "SHLN" {
+		if op == opSHLN {
 			if n >= 64 {
 				return 0, true
 			}
@@ -181,20 +183,20 @@ func sizedEval(name string, x, y int64, t int) (int64, bool) {
 			return 0, true
 		}
 		return int64(uint64(x) >> n), true
-	case "LTU", "LEU":
+	case opLTU, opLEU:
 		b := uint64(x) < uint64(y)
-		if name == "LEU" {
+		if op == opLEU {
 			b = uint64(x) <= uint64(y)
 		}
 		if b {
 			return 1, true
 		}
 		return 0, true
-	case "WRAP":
+	case opWRAP:
 		return intWrap(x, t), true
-	case "CONVN":
+	case opCONVN:
 		return x, intFits(x, ct, vt)
-	case "CLAMPN":
+	case opCLAMPN:
 		if intFits(x, ct, vt) {
 			return x, true
 		}

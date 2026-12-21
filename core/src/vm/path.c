@@ -30,7 +30,7 @@ struct ak_pnode {
 	uint64_t hash;  // KEY
 	uint16_t *fields;  // KEYS: the field path; and the keys as the for saw them last
 	ak_val *cache;
-	uint32_t ncache;
+	uint32_t ncache, ccap;
 	uint8_t ck;        // their kind
 	ak_pnode *fkids;   // FIELD children: a list through next (a struct's followed fields are few)
 	ak_pnode **num;    // INDEX children, by index
@@ -157,7 +157,34 @@ static void keys_seen(ak_pnode *kc, pv arr) {
 	pv len = len_of(arr);
 	uint32_t n = len.none ? 0 : (uint32_t)len.v.i;
 	if (n == 0) return;
-	kc->cache = ak_realloc(kc->cache, n * sizeof *kc->cache);
+	if (n > kc->ccap) {
+		uint32_t cap = kc->ccap ? kc->ccap : 16;
+		while (cap < n) cap *= 2;
+		kc->cache = ak_realloc(kc->cache, cap * sizeof *kc->cache);
+		kc->ccap = cap;
+	}
+	if (kc->nf == 1 && !arr.none && arr.k == AK_K_REF && is_tag(arr.v, AK_TAG_ARR)) {
+		ak_arr *a = arr.v.p;
+		if (ak_arr_kind(a) == AK_K_REF) {
+			uint16_t f0 = kc->fields[0];
+			ak_val *vals = ak_arr_vals(a);
+			ak_val *dst = kc->cache;
+			for (uint32_t i = 0; i < n; i++) {
+				ak_struct *st = vals[i].p;
+				if (st && st->h.tag == AK_TAG_STRUCT && f0 < st->shape->nfields) {
+					ak_kind kk = (ak_kind)st->shape->kinds[f0];
+					ak_val kv = st->f[f0];
+					kc->ck = (uint8_t)kk;
+					ak_retain_val(kv, kk);
+					dst[i] = kv;
+				} else {
+					dst[i] = (ak_val){0};
+				}
+			}
+			kc->ncache = n;
+			return;
+		}
+	}
 	for (uint32_t i = 0; i < n; i++) {
 		pv k = item_key(index_of(arr, i), kc->fields, kc->nf);
 		if (k.none) {

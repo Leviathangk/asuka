@@ -165,6 +165,20 @@ func (b *fb) pathArgs(base int, args []syntax.Expr, kinds []bc.Kind) int {
 	return blk
 }
 
+// storePathAcc returns an accessor for a reactive store's member
+// (e.g. data.rows where data is a component prop), or -1 if p is not one.
+func (b *fb) storePathAcc(p *check.StatePath) int {
+	x, ok := unparen(p.Expr).(*syntax.MemberExpr)
+	if !ok || p.Member == nil || !b.l.prog.Reactive(x.X) {
+		return -1
+	}
+	src := b.readsAlone(x.X)
+	if src < 0 {
+		return -1
+	}
+	return b.callB(uiStoreAcc, bc.KRef, src, b.konst(int64(b.l.memberIndex(p.Member))), b.konst(int64(b.kind(b.rawType(p.Expr)))))
+}
+
 // pathAccessor passes e, a path whose indexes and keys read nothing that
 // changes, as an accessor of it (ACCP): -1 when it isn't one.
 func (b *fb) pathAccessor(e syntax.Expr, t check.Type) int {
@@ -178,7 +192,13 @@ func (b *fb) pathAccessor(e syntax.Expr, t check.Type) int {
 	if p.Var != nil && b.pathVars[p.Var] != nil {
 		return -1 // an element of a loop's: its index changes
 	}
-	root, _ := b.pathBase(p)
+	root := b.storePathAcc(p)
+	if root < 0 {
+		if x, ok := unparen(p.Expr).(*syntax.MemberExpr); ok && b.l.prog.Reactive(x.X) {
+			return -1
+		}
+		root, _ = b.pathBase(p)
+	}
 	spelled, args, kinds := b.pathSteps(p.Steps)
 	blk := b.pathArgs(root, args, kinds)
 	r := b.temp(bc.KRef)

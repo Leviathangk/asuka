@@ -208,6 +208,113 @@ type parser struct {
 
 	depth int
 	bail  bool // nesting too deep: give up on the rest of the file
+
+	// Lock-free line lookup cache for p.file (populated once scanning finishes).
+	lines       []int
+	fileBase    int
+	fileSize    int
+	lastLineIdx int
+
+	// Slab allocators for high-frequency AST nodes (reduces GC pressure).
+	identSlab     []Ident
+	argSlab       []Arg
+	argListSlab   []ArgList
+	blockSlab     []Block
+	namedTypeSlab []NamedType
+	callSlab      []CallExpr
+	memberSlab    []MemberExpr
+	basicLitSlab  []BasicLit
+	cgSlab        []CommentGroup
+}
+
+func (p *parser) newIdent(span Span, name string) *Ident {
+	if len(p.identSlab) == 0 {
+		p.identSlab = make([]Ident, 128)
+	}
+	id := &p.identSlab[0]
+	p.identSlab = p.identSlab[1:]
+	*id = Ident{Span: span, Name: name}
+	return id
+}
+
+func (p *parser) newArg(tr Trivia) *Arg {
+	if len(p.argSlab) == 0 {
+		p.argSlab = make([]Arg, 64)
+	}
+	a := &p.argSlab[0]
+	p.argSlab = p.argSlab[1:]
+	a.Trivia = tr
+	return a
+}
+
+func (p *parser) newArgList() *ArgList {
+	if len(p.argListSlab) == 0 {
+		p.argListSlab = make([]ArgList, 64)
+	}
+	l := &p.argListSlab[0]
+	p.argListSlab = p.argListSlab[1:]
+	return l
+}
+
+func (p *parser) newBlock(lbrace Pos) *Block {
+	if len(p.blockSlab) == 0 {
+		p.blockSlab = make([]Block, 64)
+	}
+	b := &p.blockSlab[0]
+	p.blockSlab = p.blockSlab[1:]
+	b.Lbrace = lbrace
+	return b
+}
+
+func (p *parser) newNamedType(first *Ident) *NamedType {
+	if len(p.namedTypeSlab) == 0 {
+		p.namedTypeSlab = make([]NamedType, 64)
+	}
+	t := &p.namedTypeSlab[0]
+	p.namedTypeSlab = p.namedTypeSlab[1:]
+	t.Path = []*Ident{first}
+	return t
+}
+
+func (p *parser) newCallExpr(fun Expr, args *ArgList) *CallExpr {
+	if len(p.callSlab) == 0 {
+		p.callSlab = make([]CallExpr, 64)
+	}
+	c := &p.callSlab[0]
+	p.callSlab = p.callSlab[1:]
+	c.Fun = fun
+	c.Args = args
+	return c
+}
+
+func (p *parser) newMemberExpr(x Expr, opt bool, dot Pos, name *Ident, span Span) *MemberExpr {
+	if len(p.memberSlab) == 0 {
+		p.memberSlab = make([]MemberExpr, 64)
+	}
+	m := &p.memberSlab[0]
+	p.memberSlab = p.memberSlab[1:]
+	*m = MemberExpr{X: x, Optional: opt, Dot: dot, Name: name, Span: span}
+	return m
+}
+
+func (p *parser) newBasicLit(kind Token, value string, span Span) *BasicLit {
+	if len(p.basicLitSlab) == 0 {
+		p.basicLitSlab = make([]BasicLit, 64)
+	}
+	b := &p.basicLitSlab[0]
+	p.basicLitSlab = p.basicLitSlab[1:]
+	*b = BasicLit{Kind: kind, Value: value, Span: span}
+	return b
+}
+
+func (p *parser) newCommentGroup(blank bool) *CommentGroup {
+	if len(p.cgSlab) == 0 {
+		p.cgSlab = make([]CommentGroup, 64)
+	}
+	g := &p.cgSlab[0]
+	p.cgSlab = p.cgSlab[1:]
+	g.BlankBefore = blank
+	return g
 }
 
 const maxDepth = 1000
@@ -258,6 +365,9 @@ func (p *parser) init(fset *FileSet, filename string, src []byte) {
 		}
 	}
 	p.comments = s.Comments()
+	p.lines = p.file.linesSnapshot()
+	p.fileBase = p.file.Base()
+	p.fileSize = p.file.Size()
 	platformKeywords(p.toks)
 	t := p.toks[0]
 	p.tok, p.pos, p.lit = t.tok, t.pos, t.lit
@@ -446,10 +556,33 @@ func (p *parser) span(start Pos) Span {
 
 // line is pos's line, 0 for a position outside the file.
 func (p *parser) line(pos Pos) int {
-	if int(pos) < p.file.Base() || int(pos) > p.file.Base()+p.file.Size() {
+	off := int(pos) - p.fileBase
+	if off < 0 || off > p.fileSize {
 		return 0
 	}
-	return p.file.Line(pos)
+	ls := p.lines
+	n := len(ls)
+	idx := p.lastLineIdx
+	if idx < n && ls[idx] <= off {
+		if idx+1 == n || ls[idx+1] > off {
+			return idx + 1
+		}
+		if idx+2 == n || ls[idx+2] > off {
+			p.lastLineIdx = idx + 1
+			return idx + 2
+		}
+	}
+	lo, hi := 0, n
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if ls[mid] <= off {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	p.lastLineIdx = lo - 1
+	return lo
 }
 
 func (p *parser) atTerminator() bool {
@@ -475,18 +608,18 @@ func (p *parser) isName() bool { return p.tok == IDENT || p.tok.IsKeyword() }
 // normalized, may be shorter (see NormalizeIdent).
 func (p *parser) ident() *Ident {
 	if isIdentTok(p.tok) {
-		id := &Ident{Span: Span{p.pos, p.pos + Pos(len(p.lit))}, Name: NormalizeIdent(p.lit)}
+		id := p.newIdent(Span{p.pos, p.pos + Pos(len(p.lit))}, NormalizeIdent(p.lit))
 		p.next()
 		return id
 	}
 	p.errorExpectedName("a name")
-	return &Ident{Span: Span{p.pos, p.pos + 1}, Name: "_"}
+	return p.newIdent(Span{p.pos, p.pos + 1}, "_")
 }
 
 // name is an identifier or a keyword used as a name.
 func (p *parser) name() *Ident {
 	if p.tok.IsKeyword() {
-		id := &Ident{Span: Span{p.pos, p.pos + Pos(len(p.lit))}, Name: p.lit}
+		id := p.newIdent(Span{p.pos, p.pos + Pos(len(p.lit))}, p.lit)
 		p.next()
 		return id
 	}
@@ -567,7 +700,7 @@ func (p *parser) leading(start Pos) Trivia {
 		}
 		l := p.line(c.Pos)
 		if g == nil || l > last+1 {
-			g = &CommentGroup{BlankBefore: last > 0 && l > last+1}
+			g = p.newCommentGroup(last > 0 && l > last+1)
 			t.Leading = append(t.Leading, g)
 		}
 		g.List = append(g.List, c)
@@ -1835,7 +1968,7 @@ func (p *parser) parseBlock() *Block {
 	call := p.wantCall
 	p.wantCall = false
 	p.braceOnNextLine()
-	b := &Block{Lbrace: p.pos}
+	b := p.newBlock(p.pos)
 	if p.tok != LBRACE {
 		p.errorExpected("'{'")
 		b.Rbrace = p.pos
@@ -2815,19 +2948,18 @@ func (p *parser) postfixFrom(start Pos, x Expr) Expr {
 			var name *Ident
 			if p.tok == INT {
 				// A tuple's element: t.0, its index the member's name.
-				name = &Ident{Span: Span{p.pos, p.pos + Pos(len(p.lit))}, Name: p.lit}
+				name = p.newIdent(Span{p.pos, p.pos + Pos(len(p.lit))}, p.lit)
 				p.next()
 			} else if p.tok == RELOAD {
 				// x.reload(): a Loading's, a method so named.
-				name = &Ident{Span: Span{p.pos, p.pos + Pos(len(p.lit))}, Name: p.lit}
+				name = p.newIdent(Span{p.pos, p.pos + Pos(len(p.lit))}, p.lit)
 				p.next()
 			} else {
 				name = p.ident()
 			}
-			x = &MemberExpr{X: x, Optional: opt, Dot: dot, Name: name, Span: Span{}}
-			x.(*MemberExpr).Span = p.span(start)
+			x = p.newMemberExpr(x, opt, dot, name, p.span(start))
 		case LPAREN:
-			c := &CallExpr{Fun: x, Args: p.parseArgs()}
+			c := p.newCallExpr(x, p.parseArgs())
 			if isElement(x) {
 				p.elementName(c)
 			}
@@ -2839,7 +2971,7 @@ func (p *parser) postfixFrom(start Pos, x Expr) Expr {
 			if !isElement(x) || p.peek(1) != IDENT || p.exprLev < 0 {
 				return x
 			}
-			c := &CallExpr{Fun: x}
+			c := p.newCallExpr(x, nil)
 			p.elementName(c)
 			p.trailingBlock(c)
 			c.Span = p.span(start)
@@ -2856,7 +2988,9 @@ func (p *parser) postfixFrom(start Pos, x Expr) Expr {
 			if !ok {
 				return x
 			}
-			c := &CallExpr{Fun: x, TypeArgs: targs, Angles: angles, Args: p.parseArgs()}
+			c := p.newCallExpr(x, p.parseArgs())
+			c.TypeArgs = targs
+			c.Angles = angles
 			p.trailingBlock(c)
 			c.Span = p.span(start)
 			x = c
@@ -2866,7 +3000,7 @@ func (p *parser) postfixFrom(start Pos, x Expr) Expr {
 			if _, name := x.(*Ident); p.exprLev < 0 || !isElement(x) && !name {
 				return x
 			}
-			c := &CallExpr{Fun: x}
+			c := p.newCallExpr(x, nil)
 			p.trailingBlock(c)
 			c.Span = p.span(start)
 			x = c
@@ -3068,12 +3202,12 @@ func (p *parser) trailingBlock(c *CallExpr) {
 }
 
 func (p *parser) parseArgs() *ArgList {
-	l := &ArgList{}
+	l := p.newArgList()
 	open := p.expect(LPAREN)
 	p.exprLev++
 	for p.tok != RPAREN && p.tok != RBRACE && p.tok != EOF {
 		start := p.pos
-		a := &Arg{Trivia: p.leading(start)}
+		a := p.newArg(p.leading(start))
 		if p.isName() && p.peek(1) == COLON {
 			a.Label = p.name()
 			p.next()
@@ -3110,10 +3244,9 @@ func (p *parser) parsePrimary() Expr {
 	case IDENT:
 		return p.ident()
 	case INT, FLOAT, DURATION, LENGTH, COLOR, CHAR:
-		x := &BasicLit{Kind: p.tok, Value: p.lit}
+		k, lit := p.tok, p.lit
 		p.next()
-		x.Span = p.span(start)
-		return x
+		return p.newBasicLit(k, lit, p.span(start))
 	case STRING, STRING_HEAD:
 		return p.parseString()
 	case TRUE, FALSE:
@@ -3414,7 +3547,7 @@ func (p *parser) parseNonOptionalType() Type {
 	}
 	switch tok {
 	case IDENT:
-		t := &NamedType{Path: []*Ident{p.ident()}}
+		t := p.newNamedType(p.ident())
 		for p.tok == PERIOD {
 			p.next()
 			t.Path = append(t.Path, p.ident())

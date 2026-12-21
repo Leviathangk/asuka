@@ -127,10 +127,11 @@ void ak_signal_drop(ak_node *n) {
 
 // Memos.
 
-static ak_comp *comp_new(uint32_t flags, void *ctx, const ak_comp_info *info) {
-	ak_comp *c = ak_alloc(sizeof *c);
+static ak_comp *comp_new_sz(uint32_t flags, size_t extra, void *ctx, const ak_comp_info *info) {
+	size_t base = (sizeof(ak_comp) + 7) & ~(size_t)7;
+	ak_comp *c = ak_alloc(extra ? base + extra : sizeof *c);
 	c->node.flags = flags;
-	c->ctx = ctx;
+	c->ctx = extra ? (void *)((char *)c + base) : ctx;
 	c->info = info;
 	c->owner.comp = c;
 	c->owner.refs = 1;
@@ -138,6 +139,8 @@ static ak_comp *comp_new(uint32_t flags, void *ctx, const ak_comp_info *info) {
 	if (c->owner.doomed) c->node.flags |= AK_F_DISPOSED;  // never runs
 	return c;
 }
+
+static ak_comp *comp_new(uint32_t flags, void *ctx, const ak_comp_info *info) { return comp_new_sz(flags, 0, ctx, info); }
 
 ak_memo *ak_memo_new(bool (*update)(void *ctx), void *ctx, const ak_comp_info *info) {
 	ak_comp *m = comp_new(AK_F_MEMO | AK_F_DIRTY, ctx, info);
@@ -179,22 +182,24 @@ bool ak_sig_memo_update(ak_comp *m) {
 	ak_owner_retain(&m->owner);
 	ak_frame f = {.prev = g->frame};
 	g->frame = &f;
-	ak_sig_owner_clean(&m->owner);
+	if (AK_UNLIKELY(m->owner.first || m->owner.cleanups.len)) ak_sig_owner_clean(&m->owner);
 	ak_comp *prev_sub = g->active;
 	ak_owner *prev_owner = g->owner;
 	g->active = m;
 	g->owner = &m->owner;
 	g->in_memo++;
-	ak_sig_err_release(m->err);
-	m->err = NULL;
+	if (AK_UNLIKELY(m->err != NULL)) {
+		ak_sig_err_release(m->err);
+		m->err = NULL;
+	}
 	ak_sig_start_tracking(m);
 	bool changed = m->fn.update(m->ctx);
 	g->in_memo--;
 	g->active = prev_sub;
 	g->owner = prev_owner;
-	if (m->node.flags & AK_F_DISPOSED) ak_sig_unlink_all_deps(m);
+	if (AK_UNLIKELY(m->node.flags & AK_F_DISPOSED)) ak_sig_unlink_all_deps(m);
 	else ak_sig_end_tracking(m);
-	ak_sig_owner_settle(&m->owner);
+	if (AK_UNLIKELY(m->owner.disposed && m->owner.first)) ak_sig_owner_settle(&m->owner);
 	g->frame = f.prev;
 	if (f.failed) {
 		m->err = f.err;
@@ -256,7 +261,7 @@ static void effect_update(ak_comp *e) {
 	ak_owner_retain(&e->owner);
 	ak_frame f = {.prev = g->frame};
 	g->frame = &f;
-	ak_sig_owner_clean(&e->owner);
+	if (AK_UNLIKELY(e->owner.first || e->owner.cleanups.len)) ak_sig_owner_clean(&e->owner);
 	ak_comp *prev_sub = g->active, *prev_effect = g->effect;
 	ak_owner *prev_owner = g->owner;
 	g->active = e;
@@ -269,17 +274,15 @@ static void effect_update(ak_comp *e) {
 	g->effect = prev_effect;
 	g->owner = prev_owner;
 	// After an error too: it re-runs when what it read so far changes.
-	if (e->node.flags & AK_F_DISPOSED) ak_sig_unlink_all_deps(e);
+	if (AK_UNLIKELY(e->node.flags & AK_F_DISPOSED)) ak_sig_unlink_all_deps(e);
 	else ak_sig_end_tracking(e);
-	ak_sig_owner_settle(&e->owner);
+	if (AK_UNLIKELY(e->owner.disposed && e->owner.first)) ak_sig_owner_settle(&e->owner);
 	g->frame = f.prev;
 	if (f.failed) ak_sig_handle_error(&e->owner, f.err);
 	ak_owner_release(&e->owner);
 }
 
-ak_effect *ak_effect_new(void (*run)(void *ctx), void *ctx, uint32_t flags, const ak_comp_info *info) {
-	bool render = (flags & AK_EFFECT_RENDER) != 0;
-	ak_comp *e = comp_new(AK_F_EFFECT | (render ? AK_F_RENDER : AK_F_DIRTY), ctx, info);
+static ak_effect *effect_finish(ak_comp *e, void (*run)(void *ctx), bool render) {
 	e->fn.run = run;
 	e->seq = ++g->seq;
 	if (e->node.flags & AK_F_DISPOSED) {
@@ -294,6 +297,19 @@ ak_effect *ak_effect_new(void (*run)(void *ctx), void *ctx, uint32_t flags, cons
 		if (g->batch_depth == 0 && !g->flushing) ak_sig_flush();
 	}
 	return e;
+}
+
+ak_effect *ak_effect_new(void (*run)(void *ctx), void *ctx, uint32_t flags, const ak_comp_info *info) {
+	bool render = (flags & AK_EFFECT_RENDER) != 0;
+	ak_comp *e = comp_new(AK_F_EFFECT | (render ? AK_F_RENDER : AK_F_DIRTY), ctx, info);
+	return effect_finish(e, run, render);
+}
+
+ak_effect *ak_effect_new_inline(void (*run)(void *ctx), size_t ctx_size, void (*init)(void *ctx, void *arg), void *arg, uint32_t flags, const ak_comp_info *info) {
+	bool render = (flags & AK_EFFECT_RENDER) != 0;
+	ak_comp *e = comp_new_sz(AK_F_EFFECT | (render ? AK_F_RENDER : AK_F_DIRTY), ctx_size, NULL, info);
+	if (init) init(e->ctx, arg);
+	return effect_finish(e, run, render);
 }
 
 ak_owner *ak_effect_owner(ak_effect *e) { return &e->owner; }
@@ -386,9 +402,11 @@ static void sift(ak_comp **a, size_t i, size_t n) {
 	}
 }
 
-// sort_effects sorts in place, allocating nothing: insertion sort for the
-// usual short, nearly sorted queue, heapsort beyond.
+// sort_effects sorts in place, allocating nothing: already-sorted fast
+// path (common: subscribers are appended in creation order), insertion
+// sort for short queues, heapsort beyond.
 static void sort_effects(ak_comp **a, size_t n) {
+	if (n <= 1) return;
 	if (n <= 16) {
 		for (size_t i = 1; i < n; i++) {
 			ak_comp *x = a[i];
@@ -399,6 +417,14 @@ static void sort_effects(ak_comp **a, size_t n) {
 		}
 		return;
 	}
+	bool sorted = true;
+	for (size_t i = 1; i < n; i++) {
+		if (order(a[i - 1]) > order(a[i])) {
+			sorted = false;
+			break;
+		}
+	}
+	if (sorted) return;
 	for (size_t i = n / 2; i-- > 0;) sift(a, i, n);
 	for (size_t end = n - 1; end > 0; end--) {
 		ak_comp *t = a[0];

@@ -6,40 +6,22 @@ import (
 	bc "github.com/egoist/asuka/lang/bytecode"
 )
 
+var (
+	borrowsFromTable [256]bool
+	allocsTable      [256]bool
+)
+
+func init() {
+	for _, n := range splitNames("IDX IDXF GETF GETP UNBOX") {
+		borrowsFromTable[op(n)] = true
+	}
+	for _, n := range splitNames("TOSTR CONCAT INTERP BOX NEWS NEWA NEWE NEWM CLOS") {
+		allocsTable[op(n)] = true
+	}
+}
+
 // Values let go of after their last read.
-//
-// A statement's temp holds its value until the statement ends, or longer:
-// until its register is written again (the lowering clears only some of
-// them: dropTemps); a local holds its until its block ends. In
-//
-//	total += text.split(" ").count() + text.lines().count() + text.fields().count()
-//
-// that's the three arrays at once, each a string a piece of a 12 MB
-// text, and in
-//
-//	for s in ints { total += s.toInt() ?? 0 }
-//	for i in 0..<n { floats.push("{i.float() / 7.0}") }
-//
-// ints' million strings while floats' are made: Go's collector frees
-// each once it's unreachable. releaseTemps clears such a register (CLR)
-// where it's dead (nothing reads it on any way on, an error's to a
-// handler included, before it's written again) and something that may
-// allocate comes before what would let it go anyway (a call, a string or
-// a value made): right after the instruction that reads it last, or, a
-// loop's, as the way out of it starts (a block it's dead in that a block
-// it's live out of goes to). Only a temp (no name's), or a local whose
-// type is data alone (plainData: numbers, strings, the arrays, maps and
-// structs of them): what letting go of a native object, a closure or a
-// task does (its drop closes, stops, releases) stays where its block
-// ends, as it's always been. The lowering records where each register
-// is one (Func.tempSpans).
-//
-// It runs first, on the code as lowered, which the spans index, and
-// keeps clear of what the C's places borrow (lang/cgen/places.go): it
-// clears no register an element or field was just read out of (IDX,
-// GETF, ...: the read may be a pointer borrowed from it). Releasing
-// earlier changes only when a value is freed, and for the better for a
-// change in place: one less reference to what's changed.
+// (See original doc comment for full design rationale.)
 func (o *optimizer) releaseTemps() {
 	f := o.f
 	spans := f.tempSpans
@@ -50,6 +32,16 @@ func (o *optimizer) releaseTemps() {
 	code := f.Code
 	n := len(code)
 	// spans by register, for covered: few each.
+	hasAny := false
+	for _, s := range spans {
+		if s.reg >= 0 && s.reg < o.n && f.Kinds[s.reg] == bc.KRef {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		return
+	}
 	byReg := make([][]tempSpan, o.n)
 	for _, s := range spans {
 		if s.reg >= 0 && s.reg < o.n && f.Kinds[s.reg] == bc.KRef {
@@ -64,62 +56,100 @@ func (o *optimizer) releaseTemps() {
 		}
 		return false
 	}
-	o.cfg()
+	o.ensureCFG()
 	live := o.liveness()
-	// before and after: the clears to put before and after each
-	// instruction.
-	before := make([][]int32, n)
-	after := make([][]int32, n)
+
+	var before map[int][]int32
+	var after map[int][]int32
 	count := 0
+	w := (o.n + 63) / 64
+	if cap(o.liveTmp) < w {
+		o.liveTmp = make([]uint64, w)
+	}
+	cur := regset(o.liveTmp[:w])
+
+	checkAfter := func(i, end, r int, in *Instr, out regset) {
+		if r >= o.n || len(byReg[r]) == 0 || out.has(r) || !covered(r, i) || o.writesReg(in, r) {
+			return
+		}
+		if after != nil && has32(after[i], int32(r)) {
+			return
+		}
+		if o.worthClearing(i+1, end, r) {
+			if after == nil {
+				after = map[int][]int32{}
+			}
+			after[i] = append(after[i], int32(r))
+			count++
+		}
+	}
+
 	// After a last read.
-	cur := newRegset(o.n)
 	for b := range o.blocks {
 		o.liveOut(live, b, cur)
 		bl := &o.blocks[b]
-		o.walkBack(live, b, cur, func(i int, out regset) {
+		for i := bl.end - 1; i >= bl.start; i-- {
 			in := &code[i]
 			info := &opInfos[in.Op]
-			if info.unknown || info.term || info.jump >= 0 || borrowsFrom[in.Op] {
-				return
+			if !info.unknown && !info.term && info.jump < 0 && !borrowsFromTable[in.Op] {
+				for k := uint8(0); k < info.nuses; k++ {
+					if r := int(in.Args[info.uses[k]]); r != bc.None {
+						checkAfter(i, bl.end, r, in, cur)
+					}
+				}
+				if info.inout >= 0 {
+					checkAfter(i, bl.end, int(in.Args[info.inout]), in, cur)
+				}
+				if info.block >= 0 {
+					if st, cnt := o.blockRange(in); cnt > 0 {
+						for r := st; r < st+cnt; r++ {
+							checkAfter(i, bl.end, r, in, cur)
+						}
+					}
+				}
 			}
-			o.reads(in, func(r int) {
-				if r >= o.n || len(byReg[r]) == 0 || out.has(r) || has32(after[i], int32(r)) || !covered(r, i) || o.writesReg(in, r) {
-					return
-				}
-				if o.worthClearing(i+1, bl.end, r) {
-					after[i] = append(after[i], int32(r))
-					count++
-				}
-			})
-		})
+			if r := kill(in); r >= 0 {
+				cur.del(r)
+			}
+			o.addReads(in, cur)
+			o.throwLive(i, live, cur)
+		}
 	}
 	// As a block it's dead in starts, come to from one it's live out of
 	// (a loop's way out). Not a handler's (its first instruction takes
 	// the error).
-	handler := make([]bool, n+1)
-	for _, h := range f.Handlers {
-		if t := f.labels[h.Target]; t >= 0 && t <= n {
-			handler[t] = true
-		}
-	}
-	out := newRegset(o.n)
-	for p := range o.blocks {
-		o.liveOut(live, p, out)
-		for _, sb := range o.blocks[p].succ() {
-			bl := &o.blocks[sb]
-			start := bl.start
-			if handler[start] || code[start].Op == opCATCH {
-				continue
+	if len(o.blocks) > 1 {
+		var handler []bool
+		if len(f.Handlers) > 0 {
+			handler = make([]bool, n+1)
+			for _, h := range f.Handlers {
+				if t := f.labels[h.Target]; t >= 0 && t <= n {
+					handler[t] = true
+				}
 			}
-			for w, bits := range out {
-				for bits &^= live[sb][w]; bits != 0; bits &= bits - 1 {
-					r := w*64 + bits64(bits)
-					if r >= o.n || len(byReg[r]) == 0 || has32(before[start], int32(r)) || !covered(r, start) {
-						continue
-					}
-					if o.worthClearing(start, bl.end, r) {
-						before[start] = append(before[start], int32(r))
-						count++
+		}
+		out := cur
+		for p := range o.blocks {
+			o.liveOut(live, p, out)
+			for _, sb := range o.blocks[p].succ() {
+				bl := &o.blocks[sb]
+				start := bl.start
+				if (handler != nil && handler[start]) || code[start].Op == opCATCH {
+					continue
+				}
+				for wi, bits := range out {
+					for bits &^= live[sb][wi]; bits != 0; bits &= bits - 1 {
+						r := wi*64 + mbits.TrailingZeros64(bits)
+						if r >= o.n || len(byReg[r]) == 0 || (before != nil && has32(before[start], int32(r))) || !covered(r, start) {
+							continue
+						}
+						if o.worthClearing(start, bl.end, r) {
+							if before == nil {
+								before = map[int][]int32{}
+							}
+							before[start] = append(before[start], int32(r))
+							count++
+						}
 					}
 				}
 			}
@@ -129,16 +159,23 @@ func (o *optimizer) releaseTemps() {
 		return
 	}
 	moved := make([]Instr, 0, n+count)
-	newIdx := make([]int, n+1)
+	if cap(o.idx) < n+1 {
+		o.idx = make([]int, n+1)
+	}
+	newIdx := o.idx[:n+1]
 	for i := range code {
 		// A label at i is at its clears before it: a jump there clears.
 		newIdx[i] = len(moved)
-		for _, r := range before[i] {
-			moved = append(moved, Instr{Op: opCLR, Args: [5]int32{r}, Line: code[i].Line})
+		if before != nil {
+			for _, r := range before[i] {
+				moved = append(moved, Instr{Op: opCLR, Args: [5]int32{r}, Line: code[i].Line})
+			}
 		}
 		moved = append(moved, code[i])
-		for _, r := range after[i] {
-			moved = append(moved, Instr{Op: opCLR, Args: [5]int32{r}, Line: code[i].Line})
+		if after != nil {
+			for _, r := range after[i] {
+				moved = append(moved, Instr{Op: opCLR, Args: [5]int32{r}, Line: code[i].Line})
+			}
 		}
 	}
 	newIdx[n] = len(moved)
@@ -149,10 +186,8 @@ func (o *optimizer) releaseTemps() {
 		}
 	}
 	o.changed = true
+	o.cfgDirty = true
 }
-
-// bits64 is the index of x's lowest set bit.
-func bits64(x uint64) int { return mbits.TrailingZeros64(x) }
 
 func has32(s []int32, r int32) bool {
 	for _, x := range s {
@@ -161,21 +196,6 @@ func has32(s []int32, r int32) bool {
 		}
 	}
 	return false
-}
-
-// borrowsFrom are the reads whose result C code may borrow from the
-// register read (an element's, a field's, a box's value), not retain: a
-// clear of that register right after would free what it borrowed (the
-// C's places then retain it instead).
-var borrowsFrom = map[bc.Op]bool{
-	op("IDX"): true, op("IDXF"): true, op("GETF"): true, op("GETP"): true, op("UNBOX"): true,
-}
-
-// allocs are the instructions that make a value without calling: what
-// a dead temp held through would add to.
-var allocs = map[bc.Op]bool{
-	op("TOSTR"): true, op("CONCAT"): true, op("INTERP"): true, op("BOX"): true,
-	op("NEWS"): true, op("NEWA"): true, op("NEWE"): true, op("NEWM"): true, op("CLOS"): true,
 }
 
 // worthClearing reports whether clearing r before code[from:end) (the
@@ -190,7 +210,7 @@ func (o *optimizer) worthClearing(from, end, r int) bool {
 			continue
 		}
 		info := &opInfos[c.Op]
-		if info.unknown || !info.pure || allocs[c.Op] {
+		if info.unknown || !info.pure || allocsTable[c.Op] {
 			return true
 		}
 		if o.writesReg(c, r) {

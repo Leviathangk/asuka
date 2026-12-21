@@ -68,7 +68,11 @@ func (c *Checker) SetCatalog(cat *Catalog) {
 		c.catalog = cat
 	}
 	if !cat.Implicit {
-		c.universe.Insert(&TrName{object: object{name: "tr"}, Catalog: cat})
+		s := NewScope(c.prelude.Scope)
+		s.Insert(&TrName{object: object{name: "tr"}, Catalog: cat})
+		c.trScope = s
+	} else {
+		c.trScope = nil
 	}
 }
 

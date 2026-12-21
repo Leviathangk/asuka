@@ -253,12 +253,33 @@ static void free_view(ak_fake_view *v) {
 	ak_free(v);
 }
 
-static void remove_child(ak_fake_view *p, ak_fake_view *c) {
+static void compact_children(ak_fake_view *p) {
+	if (!p->dead_children) return;
+	uint32_t j = 0;
 	for (uint32_t i = 0; i < p->children.len; i++) {
-		if (p->children.data[i] != c) continue;
-		memmove(&p->children.data[i], &p->children.data[i + 1], (p->children.len - i - 1) * sizeof(ak_fake_view *));
-		p->children.len--;
-		break;
+		ak_fake_view *c = p->children.data[i];
+		if (!c) continue;
+		c->parent_idx = j;
+		p->children.data[j++] = c;
+	}
+	p->children.len = j;
+	p->dead_children = 0;
+}
+
+static void remove_child(ak_fake *f, ak_fake_view *p, ak_fake_view *c) {
+	uint32_t idx = c->parent_idx;
+	if (idx < p->children.len && p->children.data[idx] == c) {
+		p->children.data[idx] = NULL;
+		if (!p->dead_children) ak_vec_push(&f->compact_q, p->id);
+		p->dead_children++;
+	} else {
+		for (uint32_t i = 0; i < p->children.len; i++) {
+			if (p->children.data[i] != c) continue;
+			p->children.data[i] = NULL;
+			if (!p->dead_children) ak_vec_push(&f->compact_q, p->id);
+			p->dead_children++;
+			break;
+		}
 	}
 	c->parent = NULL;
 }
@@ -282,6 +303,7 @@ void ak_fake_free(ak_fake *f) {
 	for (uint32_t i = 0; i < f->slots_cap; i++)
 		if (f->slots[i]) free_view(f->slots[i]);
 	ak_free(f->slots);
+	ak_vec_free(&f->compact_q);
 	ak_vec_free(&f->ops);
 	ak_buf_free(&f->arena);
 	ak_buf_free(&f->error);
@@ -470,9 +492,20 @@ static void list_update(ak_fake *f, ak_fake_view *v, ak_span args) {
 	ak_reader r = {(const uint8_t *)args.p, args.len, 0, false};
 	v->items.len = v->sections.len = 0;
 	uint32_t n = ak_read_u32(&r);
-	for (uint32_t i = 0; i < n && !r.err; i++) {
-		int64_t id = (int64_t)ak_read_u64(&r);
-		if (!r.err) ak_vec_push(&v->items, id);
+	if (!r.err && n > 0) {
+		if ((size_t)n > (r.len - r.off) / 8) {
+			r.err = true;
+		} else {
+			ak_vec_reserve(&v->items, n);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+			memcpy(v->items.data, args.p + r.off, (size_t)n * 8);
+			r.off += (size_t)n * 8;
+			v->items.len = n;
+#else
+			for (uint32_t i = 0; i < n; i++) v->items.data[i] = (int64_t)ak_read_u64(&r);
+			v->items.len = n;
+#endif
+		}
 	}
 	if (!r.err && r.len - r.off >= 4) {
 		uint32_t ns = ak_read_u32(&r);
@@ -578,8 +611,9 @@ static void apply_op(ak_fake *f, const ak_op *op) {
 	case AK_OP_DESTROY: {
 		ak_fake_view *v = view(f, op->id, "Destroy");
 		if (!v) return;
-		if (v->parent) remove_child(v->parent, v);
-		for (uint32_t i = 0; i < v->children.len; i++) v->children.data[i]->parent = NULL;
+		if (v->parent) remove_child(f, v->parent, v);
+		for (uint32_t i = 0; i < v->children.len; i++)
+			if (v->children.data[i]) v->children.data[i]->parent = NULL;
 		ak_fake_desk_destroyed(f, v->id);
 		if (f->focus == v->id) f->focus = 0;  // its focus goes with it, unreported
 		if (f->dev_error_on == v->id) {
@@ -600,6 +634,7 @@ static void apply_op(ak_fake *f, const ak_op *op) {
 	case AK_OP_INSERT: {
 		ak_fake_view *p = view(f, op->id, "Insert"), *c = p ? view(f, op->child, "Insert") : NULL;
 		if (!c) return;
+		if (p->dead_children) compact_children(p);
 		if (c->parent) { fail(f, "Insert: %u already has parent %u", c->id, c->parent->id); return; }
 		if (op->index > p->children.len) { fail(f, "Insert: index %u of %u into %u", op->index, p->children.len, p->id); return; }
 		if ((p->kind == AK_KIND_SCROLL || p->kind == AK_KIND_SHEET || p->kind == AK_KIND_WINDOW) && p->children.len > 0)
@@ -607,9 +642,16 @@ static void apply_op(ak_fake *f, const ak_op *op) {
 		if ((p->kind == AK_KIND_STACK || p->kind == AK_KIND_TABS) && c->kind != AK_KIND_SCREEN)
 			{ fail(f, "Insert: a %s holds Screens, not a %s", kind_str(p->kind, kb), kind_str(c->kind, kb2)); return; }
 		ak_vec_reserve(&p->children, 1);
-		memmove(&p->children.data[op->index + 1], &p->children.data[op->index], (p->children.len - op->index) * sizeof(ak_fake_view *));
-		p->children.data[op->index] = c;
-		p->children.len++;
+		if (op->index < p->children.len) {
+			memmove(&p->children.data[op->index + 1], &p->children.data[op->index], (p->children.len - op->index) * sizeof(ak_fake_view *));
+			p->children.data[op->index] = c;
+			p->children.len++;
+			for (uint32_t k = op->index; k < p->children.len; k++) p->children.data[k]->parent_idx = k;
+		} else {
+			p->children.data[op->index] = c;
+			c->parent_idx = op->index;
+			p->children.len++;
+		}
 		c->parent = p;
 		return;
 	}
@@ -617,7 +659,7 @@ static void apply_op(ak_fake *f, const ak_op *op) {
 		ak_fake_view *p = view(f, op->id, "Remove"), *c = p ? view(f, op->child, "Remove") : NULL;
 		if (!c) return;
 		if (c->parent != p) { fail(f, "Remove: %u is not a child of %u", c->id, p->id); return; }
-		remove_child(p, c);
+		remove_child(f, p, c);
 		return;
 	}
 	case AK_OP_SET_PROP: {
@@ -895,6 +937,13 @@ void ak_fake_apply(ak_fake *f, const uint8_t *buf, size_t len) {
 		}
 		ak_fake_totals.ops++;
 		apply_op(f, &op);
+	}
+	if (f->compact_q.len) {
+		for (uint32_t i = 0; i < f->compact_q.len; i++) {
+			ak_fake_view *p = ak_fake_view_of(f, f->compact_q.data[i]);
+			if (p) compact_children(p);
+		}
+		f->compact_q.len = 0;
 	}
 	if (br.err != AK_OK) fail(f, "a bad batch: %s", ak_err_string(br.err));
 	report_anchors(f);
@@ -1685,7 +1734,8 @@ void ak_fake_back(ak_fake *f, ak_fake_view *stack) {
 	ak_fake_view *top = stack->children.data[stack->children.len - 1];
 	if (ak_fake_bool(top, AK_PROP_INTERCEPT_BACK)) { emit(f, top, AK_EVENT_BACK); return; }
 	ak_id id = top->id;
-	remove_child(stack, top);
+	stack->children.len--;
+	top->parent = NULL;
 	emit_int(f, stack, AK_EVENT_POPPED, id);
 }
 

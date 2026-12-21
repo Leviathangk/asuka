@@ -167,6 +167,10 @@ enum {
 // last run made is disposed and its cleanups run. The pointer returned is
 // borrowed from the owner.
 ak_effect *ak_effect_new(void (*run)(void *ctx), void *ctx, uint32_t flags, const ak_comp_info *info);
+// ak_effect_new_inline allocates the effect and ctx_size trailing bytes
+// in one block, calls init(ctx, arg) before the first run, and frees the
+// whole block with the effect (info->drop must not free ctx).
+ak_effect *ak_effect_new_inline(void (*run)(void *ctx), size_t ctx_size, void (*init)(void *ctx, void *arg), void *arg, uint32_t flags, const ak_comp_info *info);
 ak_owner *ak_effect_owner(ak_effect *e);
 // ak_effect_stale reports whether e has yet to run since what it read
 // changed (or it was disposed): what it keeps up to date isn't, for now.

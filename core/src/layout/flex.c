@@ -93,6 +93,86 @@ static l_output flex(ak_lnode *n, const l_input *in, ak_lpass *p) {
 	ak_lsize gaps = {l_or0(l_resolve(st->column_gap, inner_size.w)), l_or0(l_resolve(st->row_gap, inner_size.h))};
 	float gap_m = l_get(gaps, m), gap_x = l_get(gaps, x);
 
+	// Fast path: non-wrapping, non-reversed LTR Column with known width,
+	// start-justified, stretch-aligned, and many plain flow children (lists/tables).
+	if (m == 1 && !wrap && !reverse && !n->rtl && n->nchildren > 4 && l_isdef(inner_size.w) &&
+		in->avail.h != AK_LMIN_CONTENT &&
+		(st->justify_content == AK_LCONTENT_NORMAL || st->justify_content == AK_LCONTENT_START || st->justify_content == AK_LCONTENT_FLEX_START) &&
+		(st->align_items == AK_LALIGN_AUTO || st->align_items == AK_LALIGN_STRETCH)) {
+		bool simple = true;
+		for (uint32_t ci = 0; ci < n->nchildren; ci++) {
+			const ak_lstyle *cs = &n->children[ci]->style;
+			if (cs->display == AK_LDISPLAY_NONE || cs->position != AK_LRELATIVE || cs->flex_grow != 0 ||
+				cs->flex_basis.u != AK_LUNIT_AUTO || cs->width.u != AK_LUNIT_AUTO || cs->height.u != AK_LUNIT_AUTO ||
+				cs->min_width.u != AK_LUNIT_AUTO || cs->min_height.u != AK_LUNIT_AUTO ||
+				cs->max_width.u != AK_LUNIT_AUTO || cs->max_height.u != AK_LUNIT_AUTO ||
+				cs->aspect_ratio != 0 || (cs->align_self != AK_LALIGN_AUTO && cs->align_self != AK_LALIGN_STRETCH) ||
+				cs->margin.top.u != AK_LUNIT_POINT || cs->margin.top.v != 0 ||
+				cs->margin.right.u != AK_LUNIT_POINT || cs->margin.right.v != 0 ||
+				cs->margin.bottom.u != AK_LUNIT_POINT || cs->margin.bottom.v != 0 ||
+				cs->margin.left.u != AK_LUNIT_POINT || cs->margin.left.v != 0 ||
+				cs->inset.left.u != AK_LUNIT_AUTO || cs->inset.right.u != AK_LUNIT_AUTO ||
+				cs->inset.top.u != AK_LUNIT_AUTO || cs->inset.bottom.u != AK_LUNIT_AUTO) {
+				simple = false;
+				break;
+			}
+		}
+		if (simple) {
+			uint32_t nc = n->nchildren;
+			l_input minp = {.sizing = SIZE_CONTENT, .known = {inner_size.w, LNAN}, .parent = inner_size, .avail = {inner_size.w, AK_LMAX_CONTENT}};
+			float used = gap_m * (float)(nc - 1);
+			if (in->mode == MODE_SIZE) {
+				for (uint32_t ci = 0; ci < nc; ci++) used += l_measure_size(n->children[ci], minp, p).h;
+				float inner_m = inner_size.h;
+				if (l_isnan(inner_m)) {
+					float outer = l_clampn(used + pbs.h, min_s.h, max_s.h);
+					inner_m = l_maxf(0, outer - pbs.h);
+				}
+				ak_lsize out_size = {inner_size.w + pbs.w, inner_m + pbs.h};
+				out_size.w = l_maxf(out_size.w, pb_only.w);
+				out_size.h = l_maxf(out_size.h, pb_only.h);
+				if (l_isdef(size.w)) out_size.w = l_maxf(size.w, pb_only.w);
+				if (l_isdef(size.h)) out_size.h = l_maxf(size.h, pb_only.h);
+				return (l_output){.size = out_size, .baseline = LNAN};
+			}
+			float *heights = L_SCRATCH(p, float, nc);
+			for (uint32_t ci = 0; ci < nc; ci++) {
+				float h = l_measure_size(n->children[ci], minp, p).h;
+				heights[ci] = h;
+				used += h;
+			}
+			float inner_m = inner_size.h;
+			if (l_isnan(inner_m)) {
+				float outer = l_clampn(used + pbs.h, min_s.h, max_s.h);
+				inner_m = l_maxf(0, outer - pbs.h);
+			}
+			if (used <= inner_m + 0.0001f) {
+				ak_lsize out_size = {inner_size.w + pbs.w, inner_m + pbs.h};
+				out_size.w = l_maxf(out_size.w, pb_only.w);
+				out_size.h = l_maxf(out_size.h, pb_only.h);
+				if (l_isdef(size.w)) out_size.w = l_maxf(size.w, pb_only.w);
+				if (l_isdef(size.h)) out_size.h = l_maxf(size.h, pb_only.h);
+				float y = inset.top;
+				float container_baseline = LNAN;
+				l_input linp = {.mode = MODE_LAYOUT, .known = {inner_size.w, 0}, .parent = inner_size, .avail = {inner_size.w, inner_m}};
+				for (uint32_t ci = 0; ci < nc; ci++) {
+					ak_lnode *ch = n->children[ci];
+					float h = heights[ci];
+					linp.known.h = h;
+					l_output out = l_compute(ch, linp, p);
+					l_place(p, ch, inset.left, y, out.size);
+					if (ci == 0) {
+						float bl = out.baseline;
+						if (l_isnan(bl)) bl = out.size.h;
+						container_baseline = y + bl;
+					}
+					y += h + gap_m;
+				}
+				return (l_output){.size = out_size, .baseline = container_baseline};
+			}
+		}
+	}
+
 	// 1. Collect the items.
 	flex_item *items = L_SCRATCH(p, flex_item, n->nchildren);
 	int nitems = 0;

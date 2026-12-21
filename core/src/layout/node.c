@@ -95,6 +95,10 @@ static bool same_output(const l_output *a, const l_output *b) {
 		same_f(a->bottom.neg, b->bottom.neg) && a->collapses_through == b->collapses_through;
 }
 
+static inline l_cache_entry *cache_slot(l_cache *c, uint8_t i) {
+	return &c->slots[i];
+}
+
 // cache_get answers in from the cache, noting the generation of the
 // parent's cache that got the answer (pgen).
 static bool cache_get(l_cache *c, const l_input *in, l_output *out, uint32_t pgen) {
@@ -106,9 +110,10 @@ static bool cache_get(l_cache *c, const l_input *in, l_output *out, uint32_t pge
 	}
 	if (in->mode == MODE_LAYOUT) return false;
 	for (uint8_t i = 0; i < c->n; i++) {
-		if (entry_matches(&c->slots[i], in)) {
-			c->slots[i].pgen = pgen;
-			*out = c->slots[i].out;
+		l_cache_entry *s = cache_slot(c, i);
+		if (entry_matches(s, in)) {
+			s->pgen = pgen;
+			*out = s->out;
 			return true;
 		}
 	}
@@ -149,12 +154,19 @@ static void cache_clear(l_cache *c) {
 
 // Nodes.
 
-ak_lnode *ak_lnode_new(void) {
-	ak_lnode *n = ak_alloc(sizeof *n);
-	n->style = ak_lstyle_default();
+size_t ak_lnode_sizeof(void) { return sizeof(ak_lnode); }
+
+void ak_lnode_init(ak_lnode *n) {
+	n->style.flex_shrink = 1;
+	n->style.margin = ak_lrect_all(ak_lpt(0));
 	n->dirty = true;
 	n->content_max = n->box_max = (ak_lsize){LINF, LINF};
 	for (int i = 0; i < 4; i++) n->reported[i] = LNAN;
+}
+
+ak_lnode *ak_lnode_new(void) {
+	ak_lnode *n = ak_alloc(sizeof *n);
+	ak_lnode_init(n);
 	return n;
 }
 
@@ -162,13 +174,20 @@ static void remove_child(ak_lnode *n, ak_lnode *c);
 static l_output compute_dir(ak_lnode *n, l_input in, bool rtl, ak_lpass *p);
 static l_output leaf(ak_lnode *n, const l_input *in, ak_lpass *p);
 
-void ak_lnode_free(ak_lnode *n) {
+void ak_lnode_destroy(ak_lnode *n) {
 	if (!n) return;
 	if (n->parent) ak_lnode_remove_child(n->parent, n);
 	for (uint32_t i = 0; i < n->nchildren; i++) {
 		if (n->children[i]->parent == n) n->children[i]->parent = NULL;
 	}
-	ak_free(n->children);
+	if (n->children && n->children != n->inline_children) ak_free(n->children);
+	n->children = NULL;
+	n->nchildren = n->cap_children = 0;
+}
+
+void ak_lnode_free(ak_lnode *n) {
+	if (!n) return;
+	ak_lnode_destroy(n);
 	ak_free(n);
 }
 
@@ -176,7 +195,7 @@ void ak_lnode_free_tree(ak_lnode *n) {
 	if (!n) return;
 	if (n->parent) ak_lnode_remove_child(n->parent, n);
 	while (n->nchildren > 0) ak_lnode_free_tree(n->children[n->nchildren - 1]);
-	ak_free(n->children);
+	if (n->children && n->children != n->inline_children) ak_free(n->children);
 	ak_free(n);
 }
 
@@ -254,35 +273,68 @@ ak_lnode *ak_lnode_child(const ak_lnode *n, uint32_t i) { return i < n->nchildre
 
 static void reserve_children(ak_lnode *n, uint32_t count) {
 	if (count <= n->cap_children) return;
-	uint32_t cap = n->cap_children ? n->cap_children * 2 : 4;
+	if (!n->children && count <= L_INLINE_CHILDREN) {
+		n->children = n->inline_children;
+		n->cap_children = L_INLINE_CHILDREN;
+		return;
+	}
+	uint32_t cap = n->cap_children ? n->cap_children * 2 : 8;
 	while (cap < count) cap *= 2;
-	n->children = ak_realloc(n->children, sizeof(ak_lnode *) * cap);
+	if (n->children == n->inline_children) {
+		ak_lnode **a = ak_alloc(sizeof(ak_lnode *) * cap);
+		if (n->nchildren) memcpy(a, n->inline_children, sizeof(ak_lnode *) * n->nchildren);
+		n->children = a;
+	} else {
+		n->children = ak_realloc(n->children, sizeof(ak_lnode *) * cap);
+	}
 	n->cap_children = cap;
 }
 
 void ak_lnode_set_children(ak_lnode *n, ak_lnode *const *children, uint32_t count) {
-	for (uint32_t i = 0; i < n->nchildren; i++) {
-		if (n->children[i]->parent == n) n->children[i]->parent = NULL;
+	if (count == n->nchildren && (count == 0 || memcmp(n->children, children, sizeof(ak_lnode *) * count) == 0)) {
+		return;
 	}
-	if (count > n->cap_children) {
+	// Mark old children so those staying in n keep their reported frame
+	// (unchanged children aren't forced through p->changed and frame_q).
+	for (uint32_t i = 0; i < n->nchildren; i++) {
+		if (n->children[i]->parent == n) n->children[i]->detaching = true;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		ak_lnode *c = children[i];
+		if (c->parent == n) {
+			c->detaching = false;
+		} else {
+			if (c->parent) remove_child(c->parent, c);
+			ak_lnode_force_report(c);
+		}
+	}
+	for (uint32_t i = 0; i < n->nchildren; i++) {
+		ak_lnode *old = n->children[i];
+		if (old->detaching) {
+			old->detaching = false;
+			old->parent = NULL;
+		}
+	}
+	if (!n->children && count <= L_INLINE_CHILDREN) {
+		if (count > 0) {
+			n->children = n->inline_children;
+			n->cap_children = L_INLINE_CHILDREN;
+			memcpy(n->children, children, sizeof(ak_lnode *) * count);
+		}
+	} else if (count > n->cap_children) {
 		// A new array: children may point into the old one.
-		uint32_t cap = n->cap_children ? n->cap_children : 4;
+		uint32_t cap = n->cap_children ? n->cap_children : 8;
 		while (cap < count) cap *= 2;
 		ak_lnode **a = ak_alloc(sizeof(ak_lnode *) * cap);
 		memcpy(a, children, sizeof(ak_lnode *) * count);
-		ak_free(n->children);
+		if (n->children && n->children != n->inline_children) ak_free(n->children);
 		n->children = a;
 		n->cap_children = cap;
 	} else if (count > 0) {
 		memmove(n->children, children, sizeof(ak_lnode *) * count);
 	}
 	n->nchildren = count;
-	for (uint32_t i = 0; i < count; i++) {
-		ak_lnode *c = n->children[i];
-		if (c->parent && c->parent != n) remove_child(c->parent, c);
-		c->parent = n;
-		ak_lnode_force_report(c);
-	}
+	for (uint32_t i = 0; i < count; i++) n->children[i]->parent = n;
 	ak_lnode_mark_content_dirty(n);
 }
 
@@ -371,8 +423,10 @@ static bool revalidate(ak_lnode *n, ak_lpass *p) {
 	l_cache_entry es[L_MEASURE_SLOTS + 1];
 	uint32_t ne = 0;
 	if (ok) {
-		for (uint8_t k = 0; k < c->n; k++)
-			if (c->slots[k].pgen == pgen) es[ne++] = c->slots[k];
+		for (uint8_t k = 0; k < c->n; k++) {
+			l_cache_entry *s = cache_slot(c, k);
+			if (s->pgen == pgen) es[ne++] = *s;
+		}
 		es[ne++] = c->final;
 	}
 	cache_clear(c);
@@ -487,11 +541,12 @@ void l_place(ak_lpass *p, ak_lnode *n, float x, float y, ak_lsize s) {
 	}
 }
 
-// l_rtl_under is n's direction inside a box whose direction is parent.
-bool l_rtl_under(const ak_lnode *n, bool parent) {
-	uint8_t d = n->style.direction;
-	if (d != AK_LDIR_INHERIT) return d == AK_LDIR_RTL;
-	return parent;
+static inline bool no_inherent_size(const ak_lnode *n) {
+	const ak_lstyle *s = &n->style;
+	return s->width.u == AK_LUNIT_AUTO && s->height.u == AK_LUNIT_AUTO &&
+		s->min_width.u == AK_LUNIT_AUTO && s->min_height.u == AK_LUNIT_AUTO &&
+		s->max_width.u == AK_LUNIT_AUTO && s->max_height.u == AK_LUNIT_AUTO &&
+		s->aspect_ratio == 0;
 }
 
 // l_compute runs n under in. Only n's parent calls it, in the middle of
@@ -502,6 +557,9 @@ l_output l_compute(ak_lnode *n, l_input in, ak_lpass *p) {
 }
 
 static l_output compute_dir(ak_lnode *n, l_input in, bool rtl, ak_lpass *p) {
+	// When a node has no own size/min/max/aspect styles, SIZE_CONTENT and
+	// SIZE_INHERENT are identical; normalize so both share cache entries.
+	if (in.sizing == SIZE_CONTENT && no_inherent_size(n)) in.sizing = SIZE_INHERENT;
 	// The cache's keys don't say the direction: answers made under the
 	// other one are dropped here, however it changed (a new parent, an
 	// ancestor's style), and the children come through here in turn when
@@ -562,10 +620,6 @@ ak_lsize l_measure_size(ak_lnode *n, l_input in, ak_lpass *p) {
 
 // The resolved box model.
 
-static ak_ledges resolve_rect(const ak_lrect *r, float basis) {
-	return (ak_ledges){l_resolve0(r->top, basis), l_resolve0(r->right, basis), l_resolve0(r->bottom, basis), l_resolve0(r->left, basis)};
-}
-
 static bool zero_length(ak_llength l) { return l.v == 0 && l.u == AK_LUNIT_AUTO; }
 
 static bool zero_rect(const ak_lrect *r) {
@@ -590,75 +644,6 @@ ak_ledges ak_lnode_content_insets(const ak_lnode *n) {
 	ak_ledges pad, bor;
 	l_padding_border(n, cw, &pad, &bor);
 	return (ak_ledges){pad.top + bor.top, pad.right + bor.right, pad.bottom + bor.bottom, pad.left + bor.left};
-}
-
-void l_padding_border(const ak_lnode *n, float parent_w, ak_ledges *pad, ak_ledges *border) {
-	*pad = resolve_rect(&n->style.padding, parent_w);
-	*border = resolve_rect(&n->style.border, parent_w);
-}
-
-ak_ledges l_margins_of(const ak_lnode *n, float parent_w) { return resolve_rect(&n->style.margin, parent_w); }
-
-ak_lsize l_box_adjust(const ak_lnode *n, float parent_w) {
-	if (n->style.box_sizing != AK_LCONTENT_BOX) return (ak_lsize){0, 0};
-	ak_ledges pad, bor;
-	l_padding_border(n, parent_w, &pad, &bor);
-	return (ak_lsize){pad.left + pad.right + bor.left + bor.right, pad.top + pad.bottom + bor.top + bor.bottom};
-}
-
-ak_lsize l_apply_aspect(ak_lsize s, float ratio) {
-	if (ratio > 0) {
-		if (l_isdef(s.w) && l_isnan(s.h)) s.h = s.w / ratio;
-		else if (l_isdef(s.h) && l_isnan(s.w)) s.w = s.h * ratio;
-	}
-	return s;
-}
-
-// l_style_size is the node's width/height as border-box sizes (NaN:
-// auto).
-ak_lsize l_style_size(const ak_lnode *n, ak_lsize parent) {
-	const ak_lstyle *st = &n->style;
-	ak_lsize s = l_apply_aspect((ak_lsize){l_resolve(st->width, parent.w), l_resolve(st->height, parent.h)}, st->aspect_ratio);
-	ak_lsize adj = l_box_adjust(n, parent.w);
-	return (ak_lsize){s.w + adj.w, s.h + adj.h};
-}
-
-ak_lsize l_style_min(const ak_lnode *n, ak_lsize parent) {
-	const ak_lstyle *st = &n->style;
-	ak_lsize s = l_apply_aspect((ak_lsize){l_resolve(st->min_width, parent.w), l_resolve(st->min_height, parent.h)}, st->aspect_ratio);
-	ak_lsize adj = l_box_adjust(n, parent.w);
-	return (ak_lsize){s.w + adj.w, s.h + adj.h};
-}
-
-ak_lsize l_style_max(const ak_lnode *n, ak_lsize parent) {
-	const ak_lstyle *st = &n->style;
-	ak_lsize adj = l_box_adjust(n, parent.w);
-	return (ak_lsize){l_resolve(st->max_width, parent.w) + adj.w, l_resolve(st->max_height, parent.h) + adj.h};
-}
-
-// l_scroll_gutter is the space a scroll container reserves for
-// scrollbars: a vertical scroller takes width.
-ak_lsize l_scroll_gutter(const ak_lnode *n) {
-	ak_lsize g = {0, 0};
-	if (n->style.overflow_y == AK_LOVERFLOW_SCROLL) g.w = n->style.scrollbar_width;
-	if (n->style.overflow_x == AK_LOVERFLOW_SCROLL) g.h = n->style.scrollbar_width;
-	return g;
-}
-
-// l_content_inset is what separates the border box from the content box:
-// padding, border, and the gutter of the scrollbars, whose vertical one
-// is on the left in a right-to-left box, as in Chrome.
-ak_ledges l_content_inset(const ak_lnode *n, ak_ledges pad, ak_ledges bor, ak_lsize gutter) {
-	ak_ledges r = {pad.top + bor.top, pad.right + bor.right + gutter.w, pad.bottom + bor.bottom + gutter.h, pad.left + bor.left};
-	if (n->rtl) {
-		r.right = pad.right + bor.right;
-		r.left = pad.left + bor.left + gutter.w;
-	}
-	return r;
-}
-
-bool l_is_scroll_container(const ak_lnode *n) {
-	return n->style.overflow_x != AK_LOVERFLOW_VISIBLE || n->style.overflow_y != AK_LOVERFLOW_VISIBLE;
 }
 
 static l_output leaf(ak_lnode *n, const l_input *in, ak_lpass *p) {

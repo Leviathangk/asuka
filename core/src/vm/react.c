@@ -450,6 +450,13 @@ void ak_vm_cell_set(void *p, ak_val v) {
 	else cell_set(p, v);
 }
 
+void ak_vm_cell_update(void *p, ak_val v, ak_kind k) {
+	cell *c = p;
+	if (!is_follow(c) && (k == AK_K_REF ? c->v.p == v.p : c->v.i == v.i)) return;
+	ak_retain_val(v, k);
+	ak_vm_cell_set(p, v);
+}
+
 void ak_vm_cell_put(void *p, ak_val v) {
 	if (AK_UNLIKELY(ak_diag_enabled)) diag_set(p, 1, v, NULL, 0, NULL);
 	else cell_put(p, v);
@@ -635,12 +642,13 @@ ak_val ak_vm_memo_get(void *p) {
 
 // ---- Accessors ----
 
-enum { ACC_VALUE, ACC_FUNC, ACC_CELL, ACC_MEMO, ACC_MODEL, ACC_PATH };
+enum { ACC_VALUE, ACC_FUNC, ACC_CELL, ACC_MEMO, ACC_MODEL, ACC_PATH, ACC_STORE };
 
 typedef struct {
 	ak_opaque h;
 	uint8_t mode, kind;
-	ak_val v;  // the value, or the closure, cell, memo or path
+	uint16_t field;  // ACC_STORE: store member's field index
+	ak_val v;        // the value, or the closure, cell, memo, path, or store accessor
 } acc;
 
 // An accessor of a path (rfcs/0013, ACCP): what's at the path below a
@@ -772,6 +780,22 @@ bool ak_vm_dbg_read(void *p, ak_val *v, ak_kind *k) {
 static ak_val model_get(void *m);
 static ak_val apath_read(apath *ap, ak_kind k, const uint8_t *p, uint32_t n, const ak_val *args);
 
+// store_member resolves an ACC_STORE accessor's store and returns its
+// member's cell/memo/accessor (retained), or NULL on error/none.
+static void *store_member(acc *a, bool track) {
+	void *tok = track ? NULL : ak_untrack_begin();
+	ak_val sv = ak_vm_acc_get(a->v.p);
+	if (!track) ak_untrack_end(tok);
+	if (ak_error_pending() || !sv.p) {
+		ak_release(sv.p);
+		return NULL;
+	}
+	ak_struct *st = sv.p;
+	void *m = ak_retain(st->f[a->field].p);
+	ak_release(sv.p);
+	return m;
+}
+
 ak_val ak_vm_acc_get(void *p) {
 	acc *a = p;
 	switch (a->mode) {
@@ -786,6 +810,17 @@ ak_val ak_vm_acc_get(void *p) {
 		return ak_vm_cell_get(a->v.p, true);
 	case ACC_MODEL:
 		return model_get(a->v.p);
+	case ACC_STORE: {
+		void *m = store_member(a, true);
+		if (!m) return (ak_val){0};
+		ak_val out;
+		ak_tag tag = ((ak_obj *)m)->tag;
+		if (tag == AK_TAG_CELL) out = ak_vm_cell_get(m, true);
+		else if (tag == AK_TAG_MEMO) out = ak_vm_memo_get(m);
+		else out = ak_vm_acc_get(m);
+		ak_release(m);
+		return out;
+	}
 	default:
 		return ak_vm_memo_get(a->v.p);
 	}
@@ -871,6 +906,7 @@ static rowinfo *row_info(void *row) { return &((apath *)((acc *)row)->v.p)->ri; 
 
 void ak_vm_acc_row_set(void *row, ak_val item, ak_kind ik) {
 	rowinfo *r = row_info(row);
+	if (r->ik == (uint8_t)ik && (ik == AK_K_REF ? r->last.p == item.p : r->last.i == item.i)) return;
 	ak_retain_val(item, ik);
 	ak_release_val(r->last, (ak_kind)r->ik);
 	r->last = item;
@@ -1065,7 +1101,8 @@ static ak_val apath_read(apath *ap, ak_kind k, const uint8_t *p, uint32_t n, con
 	}
 	ak_val out;
 	acc *r = acc_of(ap->root);
-	if (r) out = read_below(r, steps, tn, all);
+	if (r && r->mode == ACC_STORE) out = ak_vm_acc_getp(r, steps, tn, all);
+	else if (r) out = read_below(r, steps, tn, all);
 	else out = ak_vm_cell_path(ap->root, steps, tn, all, false);
 	if (steps != sbuf) ak_free(steps);
 	if (all != abuf) ak_free(all);
@@ -1083,6 +1120,27 @@ ak_val ak_vm_acc_getp(void *p, const uint8_t *path, uint32_t n, const ak_val *ar
 		model *m = a->v.p;
 		if (m->bound) return ak_vm_acc_getp(m->inner, path, n, args);
 		return ak_vm_cell_path(m->own, path, n, args, false);
+	}
+	case ACC_STORE: {
+		ak_val abuf[PATH_ARGS], *heap;
+		const ak_val *own = args_copy(path, n, args, abuf, &heap);
+		void *m = store_member(a, ak_tracking());
+		ak_val out = {0};
+		if (m) {
+			ak_tag tag = ((ak_obj *)m)->tag;
+			if (tag == AK_TAG_CELL) out = ak_vm_cell_path(m, path, n, own, false);
+			else if (tag == AK_TAG_ACC) out = ak_vm_acc_getp(m, path, n, own);
+			else {
+				ak_val v = ak_vm_memo_get(m);
+				if (!ak_error_pending()) {
+					ak_path_read(NULL, NULL, v, (ak_kind)((memo *)m)->kind, path, n, own, false, false, &out);
+					ak_release_val(v, (ak_kind)((memo *)m)->kind);
+				}
+			}
+			ak_release(m);
+		}
+		if (heap) ak_free(heap);
+		return out;
 	}
 	}
 	return read_below(a, path, n, args);
@@ -1103,14 +1161,40 @@ void ak_vm_acc_keys(void *p, const uint16_t *fields, uint16_t nf) {
 		else ak_vm_cell_keys(m->own, NULL, 0, NULL, fields, nf);
 		return;
 	}
+	case ACC_STORE: {
+		void *m = store_member(a, true);
+		if (!m) return;
+		ak_tag tag = ((ak_obj *)m)->tag;
+		if (tag == AK_TAG_CELL) ak_vm_cell_keys(m, NULL, 0, NULL, fields, nf);
+		else if (tag == AK_TAG_ACC) ak_vm_acc_keys(m, fields, nf);
+		else {
+			ak_val v = ak_vm_memo_get(m);
+			if (!ak_error_pending()) ak_release_val(v, (ak_kind)((memo *)m)->kind);
+		}
+		ak_release(m);
+		return;
+	}
 	case ACC_PATH: {
 		apath *ap = a->v.p;
-		if (!acc_of(ap->root)) {
+		acc *r = acc_of(ap->root);
+		if (!r || r->mode == ACC_STORE) {
 			ak_val abuf[PATH_ARGS];
 			// None when the path takes none (GCC would see abuf read unset).
 			ak_val *all = !ap->nargs ? NULL : ap->nargs <= PATH_ARGS ? abuf : ak_alloc(sizeof(ak_val) * ap->nargs);
 			for (uint32_t i = 0; i < ap->nargs; i++) all[i] = ap->kinds[i] == AK_K_VOID ? ak_vm_cell_get(ap->args[i].p, true) : ap->args[i];
-			ak_vm_cell_keys(ap->root, ap->steps, ap->n, all, fields, nf);
+			if (!r) {
+				ak_vm_cell_keys(ap->root, ap->steps, ap->n, all, fields, nf);
+			} else {
+				void *m = store_member(r, true);
+				if (m) {
+					if (((ak_obj *)m)->tag == AK_TAG_CELL) ak_vm_cell_keys(m, ap->steps, ap->n, all, fields, nf);
+					else {
+						ak_val v = ak_vm_acc_get(a);
+						if (!ak_error_pending()) ak_release_val(v, (ak_kind)a->kind);
+					}
+					ak_release(m);
+				}
+			}
 			if (all != abuf) ak_free(all);
 			return;
 		}
@@ -1376,6 +1460,25 @@ static ak_val b_handler(ak_val *a, uint32_t n) {
 	return (ak_val){.p = c};
 }
 
+static ak_val b_store_acc(ak_val *a, uint32_t n) {
+	AK_UNUSED(n);
+	void *src = a[0].p;
+	uint16_t field = (uint16_t)a[1].i;
+	ak_kind kind = (ak_kind)a[2].i;
+	if (src && ((ak_obj *)src)->tag == AK_TAG_ACC) {
+		acc *x = src;
+		while (x->mode == ACC_MODEL && ((model *)x->v.p)->bound) x = ((model *)x->v.p)->inner;
+		if (x->mode == ACC_VALUE && x->v.p) {
+			ak_struct *st = x->v.p;
+			return ak_vm_acc_cell(st->f[field].p);
+		}
+	}
+	ak_val base = ak_vm_acc_cell(src);
+	acc *r = acc_new(ACC_STORE, kind, base);
+	r->field = field;
+	return (ak_val){.p = r};
+}
+
 // ---- Setup ----
 
 static void err_retain(void *e) { ak_retain(e); }
@@ -1385,4 +1488,5 @@ void ak_vm_react_init(void) {
 	ak_signal_set_error_refs(err_retain, err_release);
 	ak_builtin_register("ui.owner", b_owner);
 	ak_builtin_register("ui.handler", b_handler);
+	ak_builtin_register("ui.store_acc", b_store_acc);
 }

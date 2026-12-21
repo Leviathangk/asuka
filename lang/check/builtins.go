@@ -1090,23 +1090,33 @@ func IsJSONValue(t Type) bool {
 }
 
 // stdJSON checks std/json: its Asuka (prelude.StdJSON) with the
-// compiler's decode and encode in its scope. It's checked as the checker
-// is made, as the prelude is (checking a package's files while another's
-// are checked isn't), and joins the program once it's imported.
-func (c *Checker) stdJSON() {
+// compiler's decode and encode in its scope. It's checked lazily when
+// std/json is first imported.
+func (c *Checker) stdJSON() *Package {
+	if c.jsonPkg != nil {
+		return c.jsonPkg
+	}
 	p := &Package{Path: "std/json", Name: "json", qualify: true}
 	p.Scope = NewScope(c.prelude.Scope)
 	p.Scope.Insert(&Builtin{object: object{name: "decode"}, ID: BJSONDecode})
 	p.Scope.Insert(&Builtin{object: object{name: "encode"}, ID: BJSONEncode})
-	src := prelude.StdJSON()
-	f, errs := syntax.ParseFile(c.fset, src.Name, src.Text)
-	for _, e := range errs {
-		c.diags = append(c.diags, FromSyntax(e))
+	var f *syntax.SourceFile
+	snap := getPrelude()
+	if c.fset != nil && c.fset.HasBase(snap.fset) {
+		f = snap.jsonAST
+	} else {
+		src := prelude.StdJSON()
+		var errs syntax.ErrorList
+		f, errs = syntax.ParseFile(c.fset, src.Name, src.Text)
+		for _, e := range errs {
+			c.diags = append(c.diags, FromSyntax(e))
+		}
 	}
 	n := len(c.pkgs)
 	c.checkFiles(p, []*syntax.SourceFile{f}, nil)
 	c.pkgs = c.pkgs[:n]
 	c.jsonPkg = p
+	return p
 }
 
 func (c *Checker) makeStd(path string) *Package {
@@ -1119,10 +1129,9 @@ func (c *Checker) makeStd(path string) *Package {
 	f2 := &FuncType{Params: []Type{Float, Float}, Result: Float}
 	switch path {
 	case "std/json":
-		// Checked as the checker was made (stdJSON): in the program from
-		// its first import.
-		c.pkgs = append(c.pkgs, c.jsonPkg)
-		return c.jsonPkg
+		jp := c.stdJSON()
+		c.pkgs = append(c.pkgs, jp)
+		return jp
 	case "std/math":
 		p.Name = "math"
 		for _, n := range []string{"sqrt", "floor", "ceil", "round", "sin", "cos", "tan", "atan", "exp", "log", "log2", "log10"} {

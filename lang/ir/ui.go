@@ -1043,7 +1043,7 @@ func (b *fb) showView(s *syntax.IfStmt) int {
 }
 
 func (b *fb) forView(s *syntax.ForStmt) int {
-	if acc, key, row, kk, ok := b.forPath(s); ok {
+	if acc, key, row, kk, ok := b.forPath(s, false); ok {
 		return b.callB(uiForPath, bc.KRef, acc, key, row, b.konst(int64(kk)))
 	}
 	items, key, row, kk := b.forParts(s)
@@ -1057,7 +1057,7 @@ func (b *fb) forView(s *syntax.ForStmt) int {
 // when its items aren't a path's: an array (not a set, a map, a range,
 // enumerated) that's a state, a parameter, a prop, a row's item or a
 // path below one, whose indexes read nothing that changes.
-func (b *fb) forPath(s *syntax.ForStmt) (acc, key, row int, keyKind bc.Kind, ok bool) {
+func (b *fb) forPath(s *syntax.ForStmt, allowStoreAcc bool) (acc, key, row int, keyKind bc.Kind, ok bool) {
 	fi := b.l.info.Fors[s]
 	if fi == nil || fi.Kind != check.ForArray || !fi.View || s.Key == nil {
 		return 0, 0, 0, 0, false
@@ -1075,14 +1075,19 @@ func (b *fb) forPath(s *syntax.ForStmt) (acc, key, row int, keyKind bc.Kind, ok 
 	item := kctx.Params[0]
 	// The items' accessor.
 	if p := b.l.prog.PathRootOf(fi.Seq); p != nil {
-		if !b.l.prog.StaticPath(p) {
-			return 0, 0, 0, 0, false
-		}
-		if p.Root == check.RootState {
-			acc = b.temp(bc.KRef)
-			b.emit(op("ACCC"), acc, b.pathCell(p))
+		if b.l.prog.StaticPath(p) {
+			if p.Root == check.RootState {
+				acc = b.temp(bc.KRef)
+				b.emit(op("ACCC"), acc, b.pathCell(p))
+			} else {
+				acc, _ = b.pathBase(p)
+			}
+		} else if allowStoreAcc {
+			if acc = b.storePathAcc(p); acc < 0 {
+				return 0, 0, 0, 0, false
+			}
 		} else {
-			acc, _ = b.pathBase(p)
+			return 0, 0, 0, 0, false
 		}
 	} else if acc = b.pathAccessor(fi.Seq, b.rawType(fi.Seq)); acc < 0 {
 		return 0, 0, 0, 0, false
@@ -1146,10 +1151,21 @@ func (b *fb) forParts(s *syntax.ForStmt) (items, key, row int, keyKind bc.Kind) 
 		kt := kctx.Result
 		kk := b.kind(kt)
 		keyKind = kk
-		key = b.makeClosure(closure{name: "key", ctxs: []*check.FuncCtx{kctx}, params: []*check.Var{item, index}, pkinds: []bc.Kind{b.kind(fi.Elem), bc.KInt}, ret: kk, throws: true, body: func(c *fb) {
-			c.ctx = kctx
-			c.ret(c.value(s.Key, -1), kk)
-		}})
+		if fi.Kind == check.ForArray && item != nil && !item.Boxed() {
+			if fields := b.l.prog.FieldPathOf(s.Key, item); fields != nil {
+				var spelled []byte
+				for _, f := range fields {
+					spelled = append(spelled, psField, byte(f.Index), byte(f.Index>>8))
+				}
+				key = b.kstr(string(spelled))
+			}
+		}
+		if key == 0 {
+			key = b.makeClosure(closure{name: "key", ctxs: []*check.FuncCtx{kctx}, params: []*check.Var{item, index}, pkinds: []bc.Kind{b.kind(fi.Elem), bc.KInt}, ret: kk, throws: true, body: func(c *fb) {
+				c.ctx = kctx
+				c.ret(c.value(s.Key, -1), kk)
+			}})
+		}
 	} else if fi.KeyItem {
 		// A set's element, a range's number: the item is its key.
 		item := &check.Var{Type: fi.Elem}
@@ -1516,7 +1532,7 @@ func (b *fb) builtinElement(ec *check.ElementCall) int {
 		}
 		if f, ok := ch.(*syntax.ForStmt); ok && b.l.info.Fors[f] != nil && b.l.info.Fors[f].Lazy {
 			// Rows the element builds only while they're on screen.
-			if acc, key, row, kk, ok := b.forPath(f); ok {
+			if acc, key, row, kk, ok := b.forPath(f, true); ok {
 				b.callBTo(uiLazyForPath, bc.None, v, acc, key, row, b.konst(int64(kk)))
 			} else {
 				items, key, row, kk := b.forParts(f)

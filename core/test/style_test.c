@@ -86,15 +86,14 @@ TEST(letter_spacing_and_line_height) {
 	CHECK_EQ_F(plain->frame[2], 40);
 	CHECK_EQ_F(plain->frame[3], 20);
 	CHECK_EQ_F(again->frame[2], 50);
-	// Two of each (layout asks under two constraints): the third is the
-	// first's measurements.
-	CHECK_EQ_INT(host(a)->measures, 4);
+	// One of each (the third reuses the first's cached measurement).
+	CHECK_EQ_INT(host(a)->measures, 2);
 	// The spacing changes: the text is measured again, at its new size.
 	ak_vm_cell_set(spacing, (ak_val){.f = 4});
 	ak_ui_flush();
 	CHECK_EQ_F(ak_fake_float(spaced, AK_PROP_LETTER_SPACING), 4);
 	CHECK_EQ_F(spaced->frame[2], 60);
-	CHECK_EQ_INT(host(a)->measures, 6);
+	CHECK_EQ_INT(host(a)->measures, 3);
 	done(a);
 	ak_release(spacing);
 }

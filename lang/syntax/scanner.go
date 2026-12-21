@@ -67,6 +67,7 @@ type Scanner struct {
 	last     Token // the last token returned, for newlines
 	frames   []frame
 	comments []*Comment
+	cmSlab   []Comment
 
 	ErrorCount int
 }
@@ -102,6 +103,8 @@ func (s *Scanner) Init(file *File, src []byte, err ErrorHandler) {
 	s.last = NEWLINE // so a file's leading newlines don't count
 	s.frames = s.frames[:0]
 	s.comments = nil
+	s.cmSlab = nil
+	s.file.initLines(len(src)/32 + 2)
 	s.ErrorCount = 0
 	s.next()
 	if s.ch == '\uFEFF' {
@@ -124,14 +127,14 @@ func (s *Scanner) next() {
 	if s.rdOffset >= len(s.src) {
 		s.offset = len(s.src)
 		if s.ch == '\n' {
-			s.file.AddLine(s.offset)
+			s.file.addLineFast(s.offset)
 		}
 		s.ch = eof
 		return
 	}
 	s.offset = s.rdOffset
 	if s.ch == '\n' {
-		s.file.AddLine(s.offset)
+		s.file.addLineFast(s.offset)
 	}
 	r, w := rune(s.src[s.rdOffset]), 1
 	if r >= utf8.RuneSelf {
@@ -570,7 +573,13 @@ func (s *Scanner) comment() int {
 	if n := len(text); n > 0 && text[n-1] == '\r' && text[1] == '/' {
 		text = text[:n-1]
 	}
-	s.comments = append(s.comments, &Comment{Pos: s.file.Pos(start), Text: text})
+	if len(s.cmSlab) == 0 {
+		s.cmSlab = make([]Comment, 64)
+	}
+	cm := &s.cmSlab[0]
+	s.cmSlab = s.cmSlab[1:]
+	*cm = Comment{Pos: s.file.Pos(start), Text: text}
+	s.comments = append(s.comments, cm)
 	return nl
 }
 

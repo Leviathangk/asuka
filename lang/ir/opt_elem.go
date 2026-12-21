@@ -7,36 +7,21 @@ import (
 // elemFields reads and changes the fields of an array's struct element
 // in the array, not through a copy of the element: "xs[i].f" and
 // "xs[i].f = v" (and op=) without the element taken out and put back.
-//
-// A read, IDX e, A, I then GETF x, e, f (each read of e a GETF, e dead
-// after them) is IDXF x, A, I, f. A change, as the lowering makes it:
-//
-//	IDX e, A, I; SETIDX A, I, none; ...GETF x, e, f, SETF e, f, v...; SETIDX A, I, e
-//
-// is IDXF and SETIF, which changes the element where it is (copying the
-// array, then the element, when they're shared: what SETIDX of none and
-// SETF did). Either way nothing between them may throw, jump, or touch
-// A, I or e otherwise; the first replacing instruction checks the index
-// as IDX did, where IDX did (what's before it is pure); and e, no longer
-// written, held none (so no value it held is kept longer).
 func (o *optimizer) elemFields() {
 	f := o.f
 	code := f.Code
-	if !o.has(op("IDX")) {
+	if !o.has(opIDX) {
 		return
 	}
 	targeted := o.targets()
 	live := o.liveness()
 	none := o.noneBefore()
-	liveOut := make([]regset, len(o.blocks))
-	for b := range o.blocks {
-		liveOut[b] = newRegset(o.n)
-		o.liveOut(live, b, liveOut[b])
+	w := (o.n + 63) / 64
+	if cap(o.liveTmp) < w {
+		o.liveTmp = make([]uint64, w)
 	}
-	var (
-		opIDX, opGETF, opSETF, opSETIDX = op("IDX"), op("GETF"), op("SETF"), op("SETIDX")
-		opIDXF, opSETIF                 = op("IDXF"), op("SETIF")
-	)
+	curOut := regset(o.liveTmp[:w])
+	curOutBlk := -1
 	for j := range code {
 		in := &code[j]
 		if in.Op != opIDX {
@@ -112,8 +97,12 @@ func (o *optimizer) elemFields() {
 		if !ok || len(gets)+len(sets) == 0 || (change >= 0) != (back >= 0) {
 			continue
 		}
+		if curOutBlk != b {
+			curOutBlk = b
+			o.liveOut(live, b, curOut)
+		}
 		// e dead where the run stopped: after the put back, or at stop.
-		if !o.deadFrom(stop, e, b, liveOut[b], live) {
+		if !o.deadFrom(stop, e, b, curOut, live) {
 			continue
 		}
 		first := true
@@ -161,7 +150,7 @@ func (o *optimizer) deadFrom(k, r, b int, out regset, live []regset) bool {
 		if kill(c) == r {
 			return true
 		}
-		if o.throwsHere(c) {
+		if opInfos[c.Op].throws {
 			// If a catch handler covers k and reads r, r's value before the
 			// throw matters; otherwise unwinding releases r without reading it.
 			if h := o.handlerOf[k]; h >= 0 && live[o.blockOf[h]].has(r) {

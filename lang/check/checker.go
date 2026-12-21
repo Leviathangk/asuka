@@ -28,6 +28,7 @@ type Checker struct {
 
 	universe *Scope
 	catalog  *Catalog // the app's catalogs (tr), or nil
+	trScope  *Scope   // per-checker child of prelude.Scope holding tr when catalog != nil
 	prelude  *Package
 	pkgs     []*Package
 	std      map[string]*Package
@@ -127,10 +128,47 @@ type Checker struct {
 }
 
 // NewChecker makes a checker and checks the prelude with it.
+// When fset is empty or was seeded with SeedFileSet, it reuses the
+// cached immutable prelude instead of re-parsing and re-checking it.
 func NewChecker(fset *syntax.FileSet) *Checker {
-	c := &Checker{fset: fset, info: newInfo(), errLines: map[string]bool{}, std: map[string]*Package{}, resolving: map[any]bool{}, chained: map[syntax.Expr]bool{}, sigs: map[*Method]parsedSig{}, fsigs: map[*RuntimeFunc]parsedSig{}}
-	c.universe = NewScope(nil)
-	c.initUniverse()
+	return newChecker(fset, false)
+}
+
+// NewCheckerMutablePrelude makes a checker with a fresh prelude package
+// (used when a package extends a prelude enum with an interface conformance).
+func NewCheckerMutablePrelude(fset *syntax.FileSet) *Checker {
+	return newChecker(fset, true)
+}
+
+func newChecker(fset *syntax.FileSet, mutablePrelude bool) *Checker {
+	snap := getPrelude()
+	if !mutablePrelude && fset != nil && (fset.HasBase(snap.fset) || fset.IncludeBase(snap.fset)) {
+		return &Checker{
+			fset:      fset,
+			info:      cloneInfoFrom(snap.info),
+			errLines:  map[string]bool{},
+			std:       map[string]*Package{},
+			resolving: map[any]bool{},
+			chained:   map[syntax.Expr]bool{},
+			sigs:      map[*Method]parsedSig{},
+			fsigs:     map[*RuntimeFunc]parsedSig{},
+			universe:  snap.universe,
+			prelude:   snap.prelude,
+			errT:      errorT,
+		}
+	}
+	c := &Checker{
+		fset:      fset,
+		info:      newInfo(),
+		errLines:  map[string]bool{},
+		std:       map[string]*Package{},
+		resolving: map[any]bool{},
+		chained:   map[syntax.Expr]bool{},
+		sigs:      map[*Method]parsedSig{},
+		fsigs:     map[*RuntimeFunc]parsedSig{},
+		universe:  snap.universe,
+		errT:      errorT,
+	}
 	var files []*syntax.SourceFile
 	for _, src := range prelude.Sources() {
 		f, errs := syntax.ParseFile(fset, src.Name, src.Text)
@@ -142,7 +180,6 @@ func NewChecker(fset *syntax.FileSet) *Checker {
 	c.prelude = &Package{Path: "prelude", Name: "prelude", Prelude: true}
 	c.prelude.Scope = NewScope(c.universe)
 	c.checkFiles(c.prelude, files, nil)
-	c.stdJSON()
 	// What a shader's component is made of, under names no app writes
 	// (shaderlang.go).
 	for alias, name := range map[string]string{shaderElement: "Shader", shaderUniform: "Uniform", shaderColor: "colorUniform", shaderEffect: "ShaderEffect"} {
@@ -179,7 +216,11 @@ func (c *Checker) CheckPackage(path, name string, files []*syntax.SourceFile, im
 // assets/ are (assets.text).
 func (c *Checker) CheckPackageIn(path, name, dir string, files []*syntax.SourceFile, imports map[string]*Package) *Package {
 	p := &Package{Path: path, Name: name, Dir: dir, qualify: path != ""}
-	p.Scope = NewScope(c.prelude.Scope)
+	parent := c.prelude.Scope
+	if c.trScope != nil {
+		parent = c.trScope
+	}
+	p.Scope = NewScope(parent)
 	c.checkFiles(p, files, imports)
 	return p
 }
@@ -293,15 +334,15 @@ func (c *Checker) errorAt(pos, end syntax.Position, code *diag.Code, format stri
 // ---------------------------------------------------------------------
 // The universe: the types and functions built into the compiler
 
-func (c *Checker) initUniverse() {
+func buildUniverse() *Scope {
+	u := NewScope(nil)
 	for _, t := range []*Basic{Int, Float, Bool, String, Bytes, Void, Duration, Color, Length, View, Graphics, Path, Ref, Pointer, TestApp, I8, I16, I32, U8, U16, U32, U64, Char} {
-		c.universe.Insert(&TypeName{object: object{name: t.name}, Kind: BasicType, Type: t, resolved: true})
+		u.Insert(&TypeName{object: object{name: t.name}, Kind: BasicType, Type: t, resolved: true})
 	}
 	// Error: the interface every error has, one for every checker, as
 	// the basic types are (what Loading<T>'s failed case holds).
-	c.errT = errorT
-	c.universe.Insert(c.errT)
-	c.universe.Insert(loadingT)
+	u.Insert(errorT)
+	u.Insert(loadingT)
 	for _, b := range []struct {
 		name string
 		id   BuiltinID
@@ -314,10 +355,10 @@ func (c *Checker) initUniverse() {
 		{"never", BNever}, {"navigate", BNavigate}, {"replace", BReplace}, {"peek", BPeek},
 		{"keep", BKeep}, {"expectSnapshot", BSnapshot}, {"expectInlineSnapshot", BInline},
 	} {
-		c.universe.Insert(&Builtin{object: object{name: b.name}, ID: b.id})
+		u.Insert(&Builtin{object: object{name: b.name}, ID: b.id})
 	}
 	for _, f := range RuntimeFuncs {
-		c.universe.Insert(&Builtin{object: object{name: f.Name}, ID: BRuntime, Fn: f})
+		u.Insert(&Builtin{object: object{name: f.Name}, ID: BRuntime, Fn: f})
 	}
 	// router: the router's builtins, a package of the universe.
 	rp := &Package{Path: "router", Name: "router"}
@@ -325,21 +366,22 @@ func (c *Checker) initUniverse() {
 	for _, f := range RouterFuncs {
 		rp.Scope.Insert(&Builtin{object: object{name: f.Name}, ID: BRuntime, Fn: f})
 	}
-	c.universe.Insert(&PkgName{object: object{name: "router"}, Pkg: rp})
+	u.Insert(&PkgName{object: object{name: "router"}, Pkg: rp})
 	// window: the app's windows, a package of the universe as router is.
 	wp := &Package{Path: "window", Name: "window"}
 	wp.Scope = NewScope(nil)
 	for _, f := range WindowFuncs {
 		wp.Scope.Insert(&Builtin{object: object{name: f.Name}, ID: BRuntime, Fn: f})
 	}
-	c.universe.Insert(&PkgName{object: object{name: "window"}, Pkg: wp})
+	u.Insert(&PkgName{object: object{name: "window"}, Pkg: wp})
 	// undo: the app's undo stack, a package of the universe as window is.
 	up := &Package{Path: "undo", Name: "undo"}
 	up.Scope = NewScope(nil)
 	for _, f := range UndoFuncs {
 		up.Scope.Insert(&Builtin{object: object{name: f.Name}, ID: BRuntime, Fn: f})
 	}
-	c.universe.Insert(&PkgName{object: object{name: "undo"}, Pkg: up})
+	u.Insert(&PkgName{object: object{name: "undo"}, Pkg: up})
+	return u
 }
 
 // otherIntNames are other languages' names of the integer types, and
@@ -360,9 +402,13 @@ func (c *Checker) ErrorType() Type { return c.errT.Type }
 
 func (c *Checker) checkFiles(p *Package, files []*syntax.SourceFile, imports map[string]*Package) {
 	saved := c.pkg
+	savedFS := c.fileScopes
+	savedStyles := c.styles
+	savedLater := c.laterChecks
 	c.pkg = p
 	c.fileScopes = map[syntax.Node]*Scope{}
 	c.styles = map[string]*StyleDef{}
+	c.laterChecks = nil
 	p.Files = files
 	if !p.Prelude {
 		c.pkgs = append(c.pkgs, p)
@@ -440,6 +486,9 @@ func (c *Checker) checkFiles(p *Package, files []*syntax.SourceFile, imports map
 		f()
 	}
 	c.pkg = saved
+	c.fileScopes = savedFS
+	c.styles = savedStyles
+	c.laterChecks = savedLater
 }
 
 func (c *Checker) importDecl(fs *Scope, imp *syntax.ImportDecl, imports map[string]*Package) {
@@ -1003,15 +1052,15 @@ func (c *Checker) suggest(name string) string {
 	// order does (its names are a map's: the same suggestion each run).
 	try := func(s *Scope) {
 		bestHere := ""
-		for n := range s.names {
+		s.forEachLocal(func(n string, _ Object) {
 			if seen[n] {
-				continue
+				return
 			}
 			seen[n] = true
 			if d := editDistance(name, n); d < len(name) && (d < bestD || d == bestD && bestHere != "" && n < bestHere) {
 				best, bestD, bestHere = n, d, n
 			}
-		}
+		})
 	}
 	for s := c.scope; s != nil; s = s.parent {
 		try(s)

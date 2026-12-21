@@ -95,9 +95,17 @@ func (t *Test) Body() *syntax.Block {
 	return t.Decl.Body
 }
 
-// A Scope maps names to objects.
+type scopeEntry struct {
+	name string
+	obj  Object
+}
+
+// A Scope maps names to objects. Small scopes (most block scopes) store
+// up to 4 entries inline without allocating a map.
 type Scope struct {
 	parent *Scope
+	n      uint8
+	small  [4]scopeEntry
 	names  map[string]Object
 }
 
@@ -107,8 +115,16 @@ func NewScope(parent *Scope) *Scope { return &Scope{parent: parent} }
 // Lookup finds name here or in an enclosing scope.
 func (s *Scope) Lookup(name string) Object {
 	for ; s != nil; s = s.parent {
-		if o, ok := s.names[name]; ok {
-			return o
+		if s.names != nil {
+			if o, ok := s.names[name]; ok {
+				return o
+			}
+		} else {
+			for i := uint8(0); i < s.n; i++ {
+				if s.small[i].name == name {
+					return s.small[i].obj
+				}
+			}
 		}
 	}
 	return nil
@@ -119,8 +135,19 @@ func (s *Scope) Lookup(name string) Object {
 // random's) doesn't hide the type int.
 func (s *Scope) LookupType(name string) *TypeName {
 	for ; s != nil; s = s.parent {
-		if tn, ok := s.names[name].(*TypeName); ok {
-			return tn
+		if s.names != nil {
+			if tn, ok := s.names[name].(*TypeName); ok {
+				return tn
+			}
+		} else {
+			for i := uint8(0); i < s.n; i++ {
+				if s.small[i].name == name {
+					if tn, ok := s.small[i].obj.(*TypeName); ok {
+						return tn
+					}
+					break
+				}
+			}
 		}
 	}
 	return nil
@@ -131,31 +158,102 @@ func (s *Scope) LookupType(name string) *TypeName {
 func (s *Scope) Parent() *Scope { return s.parent }
 
 // LookupLocal finds name in s only.
-func (s *Scope) LookupLocal(name string) Object { return s.names[name] }
+func (s *Scope) LookupLocal(name string) Object {
+	if s.names != nil {
+		return s.names[name]
+	}
+	for i := uint8(0); i < s.n; i++ {
+		if s.small[i].name == name {
+			return s.small[i].obj
+		}
+	}
+	return nil
+}
+
+func (s *Scope) promote() {
+	m := make(map[string]Object, 8)
+	for i := uint8(0); i < s.n; i++ {
+		m[s.small[i].name] = s.small[i].obj
+	}
+	s.names = m
+	s.small = [4]scopeEntry{}
+	s.n = 0
+}
 
 // InsertAs adds o under another name than its own (an alias).
 func (s *Scope) InsertAs(name string, o Object) {
 	if s.names == nil {
-		s.names = map[string]Object{}
+		for i := uint8(0); i < s.n; i++ {
+			if s.small[i].name == name {
+				s.small[i].obj = o
+				return
+			}
+		}
+		if int(s.n) < len(s.small) {
+			s.small[s.n] = scopeEntry{name: name, obj: o}
+			s.n++
+			return
+		}
+		s.promote()
 	}
 	s.names[name] = o
 }
 
 // Insert adds o; it returns what was there already under its name.
 func (s *Scope) Insert(o Object) Object {
+	name := o.Name()
 	if s.names == nil {
-		s.names = map[string]Object{}
+		for i := uint8(0); i < s.n; i++ {
+			if s.small[i].name == name {
+				return s.small[i].obj
+			}
+		}
+		if int(s.n) < len(s.small) {
+			s.small[s.n] = scopeEntry{name: name, obj: o}
+			s.n++
+			return nil
+		}
+		s.promote()
 	}
-	if old, ok := s.names[o.Name()]; ok {
+	if old, ok := s.names[name]; ok {
 		return old
 	}
-	s.names[o.Name()] = o
+	s.names[name] = o
 	return nil
+}
+
+func (s *Scope) lenLocal() int {
+	if s.names != nil {
+		return len(s.names)
+	}
+	return int(s.n)
+}
+
+func (s *Scope) forEachLocal(fn func(name string, o Object)) {
+	if s.names != nil {
+		for n, o := range s.names {
+			fn(n, o)
+		}
+		return
+	}
+	for i := uint8(0); i < s.n; i++ {
+		fn(s.small[i].name, s.small[i].obj)
+	}
 }
 
 // Names lists the scope's own names (for suggestions).
 func (s *Scope) Names() []string {
-	var out []string
+	if s.names == nil {
+		if s.n == 0 {
+			return nil
+		}
+		out := make([]string, s.n)
+		for i := uint8(0); i < s.n; i++ {
+			out[i] = s.small[i].name
+		}
+		return out
+	}
+	out := make([]string, 0, len(s.names))
 	for n := range s.names {
 		out = append(out, n)
 	}

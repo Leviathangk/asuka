@@ -7,17 +7,10 @@ import (
 // Scalar replacement: a struct or a tuple of scalars only (no reference
 // fields) made (NEWS) and only read by its fields (GETF) before its
 // register is written again is never made: each GETF reads the register
-// the field was made from, which nothing writes on the way. A small
-// function returning (int, bool), inlined, then allocates nothing:
-// find's (index, found) in a B-tree's search.
-//
-// A field that's a reference would be let go of sooner without the
-// struct that held it: such structs are left as they are.
-
+// the field was made from, which nothing writes on the way.
 func (o *optimizer) scalarStructs() {
 	f := o.f
 	code := f.Code
-	opNEWS, opGETF := op("NEWS"), op("GETF")
 	if !o.has(opNEWS) {
 		return
 	}
@@ -32,6 +25,7 @@ func (o *optimizer) scalarStructs() {
 		for _, fd := range sh.Fields {
 			if fd.Kind == bc.KRef || fd.Kind == bc.KVoid {
 				scalars = false
+				break
 			}
 		}
 		if !scalars {
@@ -61,6 +55,7 @@ func (o *optimizer) scalarStructs() {
 			for _, x := range on {
 				if o.writesReg(&code[x], fr) {
 					ok = false
+					break
 				}
 			}
 			if !ok {
@@ -87,9 +82,15 @@ func (o *optimizer) scalarStructs() {
 func (o *optimizer) readsFrom(j, r int) ([]int, bool) {
 	code := o.f.Code
 	var out []int
-	seen := make([]bool, len(o.blocks))
+	nb := len(o.blocks)
+	if cap(o.flowHave) < nb {
+		o.flowHave = make([]bool, nb)
+	}
+	seen := o.flowHave[:nb]
+	clear(seen)
 	type span struct{ b, from int }
-	work := []span{{o.blockOf[j], j + 1}}
+	var stackBuf [16]span
+	work := append(stackBuf[:0], span{o.blockOf[j], j + 1})
 	for len(work) > 0 {
 		s := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -109,14 +110,18 @@ func (o *optimizer) readsFrom(j, r int) ([]int, bool) {
 			}
 		}
 		// A throw before the write goes to a handler that may read it.
-		next := append([]int(nil), bl.exc...)
-		if !killed {
-			next = append(next, bl.succ()...)
-		}
-		for _, b := range next {
+		for _, b := range o.blockExc(s.b) {
 			if !seen[b] {
 				seen[b] = true
 				work = append(work, span{b, o.blocks[b].start})
+			}
+		}
+		if !killed {
+			for _, b := range bl.succ() {
+				if !seen[b] {
+					seen[b] = true
+					work = append(work, span{b, o.blocks[b].start})
+				}
 			}
 		}
 	}
@@ -130,9 +135,15 @@ func (o *optimizer) lastDef(i, r int, preds [][]int) (int, []int) {
 	code := o.f.Code
 	def := -1
 	var on []int
-	seen := make([]bool, len(o.blocks))
+	nb := len(o.blocks)
+	if cap(o.flowHave) < nb {
+		o.flowHave = make([]bool, nb)
+	}
+	seen := o.flowHave[:nb]
+	clear(seen)
 	type span struct{ b, from int }
-	work := []span{{o.blockOf[i], i - 1}}
+	var stackBuf [16]span
+	work := append(stackBuf[:0], span{o.blockOf[i], i - 1})
 	for len(work) > 0 {
 		s := work[len(work)-1]
 		work = work[:len(work)-1]

@@ -60,7 +60,9 @@ static ak_struct *style_struct(const ak_view *e, uint16_t key) {
 
 void ak_style_free(ak_view *e) {
 	for (uint32_t i = 0; i < e->style.len; i++) ak_release_val(e->style.data[i].v, (ak_kind)ak_key_kinds[e->style.data[i].key]);
-	ak_vec_free(&e->style);
+	if (e->style.data && e->style.data != e->style_inline) ak_free(e->style.data);
+	e->style.data = NULL;
+	e->style.len = e->style.cap = 0;
 }
 
 bool ak_style_logical(const ak_view *e) {
@@ -639,7 +641,7 @@ void ak_style_set(ak_view *e, uint16_t key, ak_val v) {
 		prev = ent->v;
 		ent->v = v;
 	} else {
-		ak_vec_push(&e->style, ((ak_style_ent){key, v}));
+		ak_view_style_push(e, (ak_style_ent){key, v});
 	}
 	if (ak_ix_style_key(key)) {
 		ak_ix_style_set(e, key, v, had ? &prev : NULL);
@@ -649,13 +651,16 @@ void ak_style_set(ak_view *e, uint16_t key, ak_val v) {
 	if (key == AK_KEY_GRID) {
 		void *old = e->grid_mem;
 		e->grid_mem = v.p ? grid_convert(v.p) : NULL;
-		ak_style_relayout(e);
+		if (e->defer_style) e->style_dirty = true;
+		else ak_style_relayout(e);
 		ak_free(old);
 	} else if (key == AK_KEY_LAYOUT_DIRECTION) {
 		ak_view_set_dir(e, (uint8_t)v.i);
-		ak_style_relayout(e);
+		if (e->defer_style) e->style_dirty = true;
+		else ak_style_relayout(e);
 	} else if (is_layout(key)) {
-		ak_style_relayout(e);
+		if (e->defer_style) e->style_dirty = true;
+		else ak_style_relayout(e);
 	}
 	if (!is_layout(key) || key == AK_KEY_BORDER || key == AK_KEY_CLIP) {
 		if (!e->real) {
@@ -663,7 +668,10 @@ void ak_style_set(ak_view *e, uint16_t key, ak_val v) {
 		} else {
 			send(e, key, &v, had ? &prev : NULL);
 		}
-		if (is_text(key) && (e->cls->flags & AK_ELF_TEXT)) ak_view_remeasure(e);
+		if (is_text(key)) {
+			e->has_text_style = true;
+			if (e->cls->flags & AK_ELF_TEXT) ak_view_remeasure(e);
+		}
 	}
 	ak_release_val(prev, k);
 }

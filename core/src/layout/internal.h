@@ -116,7 +116,7 @@ typedef struct {
 	bool collapses_through;
 } l_output;
 
-#define L_MEASURE_SLOTS 8
+#define L_MEASURE_SLOTS 4
 
 typedef struct {
 	uint8_t mode, sizing;
@@ -138,6 +138,12 @@ typedef struct {
 
 typedef struct {
 	l_cache_entry final;
+	l_cache_entry slots[L_MEASURE_SLOTS];
+	// The parent's computation that asked for the final (ak_lpass's).
+	uint64_t final_by;
+	uint32_t gen;  // cleared this many times
+	uint32_t seq;  // the next entry's
+	uint8_t n, next;
 	bool has_final;
 	// An answer given since the last clear is gone (a slot reused, a
 	// final the parent still depends on replaced): what the parent
@@ -146,13 +152,9 @@ typedef struct {
 	// The final answered a size query: the parent's measurements depend
 	// on it.
 	bool final_shared;
-	// The parent's computation that asked for the final (ak_lpass's).
-	uint64_t final_by;
-	uint32_t gen;  // cleared this many times
-	uint32_t seq;  // the next entry's
-	l_cache_entry slots[L_MEASURE_SLOTS];
-	uint8_t n, next;
 } l_cache;
+
+#define L_INLINE_CHILDREN 4
 
 struct ak_lnode {
 	ak_lstyle style;
@@ -164,6 +166,7 @@ struct ak_lnode {
 	void *baseline_ctx;
 	ak_lnode *parent;
 	ak_lnode **children;
+	ak_lnode *inline_children[L_INLINE_CHILDREN];
 	uint32_t nchildren, cap_children;
 
 	// The last layout: the border box relative to the parent's border
@@ -212,18 +215,83 @@ l_output l_compute(ak_lnode *n, l_input in, ak_lpass *p);
 ak_lsize l_measure_size(ak_lnode *n, l_input in, ak_lpass *p);
 void l_hide(ak_lnode *n, ak_lpass *p);
 void l_place(ak_lpass *p, ak_lnode *n, float x, float y, ak_lsize s);
-bool l_rtl_under(const ak_lnode *n, bool parent);
 
-void l_padding_border(const ak_lnode *n, float parent_w, ak_ledges *pad, ak_ledges *border);
-ak_ledges l_margins_of(const ak_lnode *n, float parent_w);
-ak_lsize l_box_adjust(const ak_lnode *n, float parent_w);
-ak_lsize l_apply_aspect(ak_lsize s, float ratio);
-ak_lsize l_style_size(const ak_lnode *n, ak_lsize parent);
-ak_lsize l_style_min(const ak_lnode *n, ak_lsize parent);
-ak_lsize l_style_max(const ak_lnode *n, ak_lsize parent);
-ak_lsize l_scroll_gutter(const ak_lnode *n);
-ak_ledges l_content_inset(const ak_lnode *n, ak_ledges pad, ak_ledges bor, ak_lsize gutter);
-bool l_is_scroll_container(const ak_lnode *n);
+static inline bool l_rtl_under(const ak_lnode *n, bool parent) {
+	uint8_t d = n->style.direction;
+	if (d != AK_LDIR_INHERIT) return d == AK_LDIR_RTL;
+	return parent;
+}
+
+static inline ak_ledges l_resolve_rect(const ak_lrect *r, float basis) {
+	return (ak_ledges){l_resolve0(r->top, basis), l_resolve0(r->right, basis), l_resolve0(r->bottom, basis), l_resolve0(r->left, basis)};
+}
+
+static inline void l_padding_border(const ak_lnode *n, float parent_w, ak_ledges *pad, ak_ledges *border) {
+	*pad = l_resolve_rect(&n->style.padding, parent_w);
+	*border = l_resolve_rect(&n->style.border, parent_w);
+}
+
+static inline ak_ledges l_margins_of(const ak_lnode *n, float parent_w) { return l_resolve_rect(&n->style.margin, parent_w); }
+
+static inline ak_lsize l_box_adjust(const ak_lnode *n, float parent_w) {
+	if (n->style.box_sizing != AK_LCONTENT_BOX) return (ak_lsize){0, 0};
+	ak_ledges pad, bor;
+	l_padding_border(n, parent_w, &pad, &bor);
+	return (ak_lsize){pad.left + pad.right + bor.left + bor.right, pad.top + pad.bottom + bor.top + bor.bottom};
+}
+
+static inline ak_lsize l_apply_aspect(ak_lsize s, float ratio) {
+	if (ratio > 0) {
+		if (l_isdef(s.w) && l_isnan(s.h)) s.h = s.w / ratio;
+		else if (l_isdef(s.h) && l_isnan(s.w)) s.w = s.h * ratio;
+	}
+	return s;
+}
+
+static inline ak_lsize l_style_size(const ak_lnode *n, ak_lsize parent) {
+	const ak_lstyle *st = &n->style;
+	ak_lsize s = l_apply_aspect((ak_lsize){l_resolve(st->width, parent.w), l_resolve(st->height, parent.h)}, st->aspect_ratio);
+	if (st->box_sizing != AK_LCONTENT_BOX) return s;
+	ak_lsize adj = l_box_adjust(n, parent.w);
+	return (ak_lsize){s.w + adj.w, s.h + adj.h};
+}
+
+static inline ak_lsize l_style_min(const ak_lnode *n, ak_lsize parent) {
+	const ak_lstyle *st = &n->style;
+	ak_lsize s = l_apply_aspect((ak_lsize){l_resolve(st->min_width, parent.w), l_resolve(st->min_height, parent.h)}, st->aspect_ratio);
+	if (st->box_sizing != AK_LCONTENT_BOX) return s;
+	ak_lsize adj = l_box_adjust(n, parent.w);
+	return (ak_lsize){s.w + adj.w, s.h + adj.h};
+}
+
+static inline ak_lsize l_style_max(const ak_lnode *n, ak_lsize parent) {
+	const ak_lstyle *st = &n->style;
+	ak_lsize s = {l_resolve(st->max_width, parent.w), l_resolve(st->max_height, parent.h)};
+	if (st->box_sizing != AK_LCONTENT_BOX) return s;
+	ak_lsize adj = l_box_adjust(n, parent.w);
+	return (ak_lsize){s.w + adj.w, s.h + adj.h};
+}
+
+static inline ak_lsize l_scroll_gutter(const ak_lnode *n) {
+	ak_lsize g = {0, 0};
+	if (n->style.overflow_y == AK_LOVERFLOW_SCROLL) g.w = n->style.scrollbar_width;
+	if (n->style.overflow_x == AK_LOVERFLOW_SCROLL) g.h = n->style.scrollbar_width;
+	return g;
+}
+
+static inline ak_ledges l_content_inset(const ak_lnode *n, ak_ledges pad, ak_ledges bor, ak_lsize gutter) {
+	ak_ledges r = {pad.top + bor.top, pad.right + bor.right + gutter.w, pad.bottom + bor.bottom + gutter.h, pad.left + bor.left};
+	if (n->rtl) {
+		r.right = pad.right + bor.right;
+		r.left = pad.left + bor.left + gutter.w;
+	}
+	return r;
+}
+
+static inline bool l_is_scroll_container(const ak_lnode *n) {
+	return n->style.overflow_x != AK_LOVERFLOW_VISIBLE || n->style.overflow_y != AK_LOVERFLOW_VISIBLE;
+}
+
 void l_place_absolute_aligned(ak_lpass *p, ak_lnode *c, float ax, float ay, float aw, float ah,
 	float cx, float cy, float cw, float ch, const float frac[2]);
 

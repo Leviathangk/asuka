@@ -97,11 +97,12 @@ static void branch_run(void *ctx) {
 	if (!build) return;
 	char seg[32];
 	int n = s->is_switch ? snprintf(seg, sizeof seg, "?%lld", (long long)state) : snprintf(seg, sizeof seg, "%s", state ? "?then" : "?else");
-	ak_path *prev = ak_path_push(s->path, seg, (size_t)n);
+	ak_path_frame pf;
+	ak_path_push_stack(&pf, s->path, seg, (size_t)n);
 	s->branch = ak_root_under(s->owner);
 	branch_build bb = {s, build, {.i = state}, s->is_switch ? 1 : 0};
 	ak_with_owner(s->branch, build_branch, &bb);
-	ak_path_pop(prev);
+	ak_path_pop_stack(&pf);
 }
 
 static void branch_drop(void *ctx) {
@@ -183,11 +184,12 @@ static void dyn_clear(dyn_t *d) {
 static void dyn_run(void *ctx) {
 	dyn_t *d = ctx;
 	dyn_clear(d);
-	ak_path *prev = ak_path_push(d->path, "~", 1);
+	ak_path_frame pf;
+	ak_path_push_stack(&pf, d->path, "~", 1);
 	d->built = ak_root_under(d->owner);
 	d->out = (ak_val){0};
 	ak_with_owner_tracked(d->built, dyn_build, d);
-	ak_path_pop(prev);
+	ak_path_pop_stack(&pf);
 	if (ak_error_pending()) {
 		raise_in_run();
 		return;
@@ -242,6 +244,8 @@ typedef struct {
 	ak_comp_info info;
 	bool over_path;       // its items are a path's (src), not items()'s
 	ak_fsrc src;
+	uint16_t *key_fields; // direct field-path key for non-path For (no closure call per item)
+	uint16_t key_nf;
 } for_t;
 
 static void key_seg(ak_buf *b, ak_val k, ak_kind kind) {
@@ -251,6 +255,31 @@ static void key_seg(ak_buf *b, ak_val k, ak_kind kind) {
 	else if (k.p && ((ak_obj *)k.p)->tag == AK_TAG_STR) ak_buf_put(b, ((ak_str *)k.p)->data, ((ak_str *)k.p)->len);
 	else ak_buf_printf(b, "#%016llx", (unsigned long long)ak_val_hash(k, kind));
 	ak_buf_u8(b, ']');
+}
+
+static const char *key_seg_buf(char *sbuf, size_t cap, ak_buf *heap, ak_val k, ak_kind kind, size_t *out_len) {
+	int n = -1;
+	if (kind == AK_K_INT || kind == AK_K_BOOL) n = snprintf(sbuf, cap, "[%lld]", (long long)k.i);
+	else if (kind == AK_K_FLOAT) n = snprintf(sbuf, cap, "[%g]", k.f);
+	else if (k.p && ((ak_obj *)k.p)->tag == AK_TAG_STR) {
+		ak_str *s = k.p;
+		if (s->len + 2 <= cap) {
+			sbuf[0] = '[';
+			memcpy(sbuf + 1, s->data, s->len);
+			sbuf[s->len + 1] = ']';
+			*out_len = s->len + 2;
+			return sbuf;
+		}
+	} else {
+		n = snprintf(sbuf, cap, "[#%016llx]", (unsigned long long)ak_val_hash(k, kind));
+	}
+	if (n >= 0 && (size_t)n < cap) {
+		*out_len = (size_t)n;
+		return sbuf;
+	}
+	key_seg(heap, k, kind);
+	*out_len = heap->len;
+	return (const char *)heap->data;
 }
 
 typedef struct {
@@ -272,15 +301,18 @@ void ak_row_make(ak_row *rw, ak_ui_root *r, ak_closure *row, ak_path *path, ak_o
 	rw->cell_item = ak_vm_cell_new(item, item_kind, NULL).p;
 	rw->cell_index = ak_vm_cell_new((ak_val){.i = i}, AK_K_INT, NULL).p;
 	rw->owner = ak_root_under(parent);
-	ak_buf seg = {0};
-	key_seg(&seg, rw->key, key_kind);
-	ak_path *prev = ak_path_push(path, (const char *)seg.data, seg.len);
-	ak_buf_free(&seg);
+	char sbuf[64];
+	ak_buf heap = {0};
+	size_t seglen = 0;
+	const char *seg = key_seg_buf(sbuf, sizeof sbuf, &heap, rw->key, key_kind, &seglen);
+	ak_path_frame pf;
+	ak_path_push_stack(&pf, path, seg, seglen);
 	row_build rb = {r, row, {ak_vm_acc_cell(rw->cell_item), ak_vm_acc_cell(rw->cell_index)}, NULL};
 	ak_with_owner(rw->owner, build_row, &rb);
 	ak_release(rb.args[0].p);
 	ak_release(rb.args[1].p);
-	ak_path_pop(prev);
+	ak_path_pop_stack(&pf);
+	if (heap.data) ak_buf_free(&heap);
 	rw->el = rb.out;
 }
 
@@ -290,15 +322,18 @@ void ak_row_make_at(ak_row *rw, ak_ui_root *r, ak_closure *row, ak_path *path, a
 	rw->item_acc = ak_vm_acc_row(acc, rw->cell_index, item_kind, eff).p;
 	ak_vm_acc_row_set(rw->item_acc, item, item_kind);
 	rw->owner = ak_root_under(parent);
-	ak_buf seg = {0};
-	key_seg(&seg, rw->key, key_kind);
-	ak_path *prev = ak_path_push(path, (const char *)seg.data, seg.len);
-	ak_buf_free(&seg);
+	char sbuf[64];
+	ak_buf heap = {0};
+	size_t seglen = 0;
+	const char *seg = key_seg_buf(sbuf, sizeof sbuf, &heap, rw->key, key_kind, &seglen);
+	ak_path_frame pf;
+	ak_path_push_stack(&pf, path, seg, seglen);
 	row_build rb = {r, row, {{.p = ak_retain(rw->item_acc)}, ak_vm_acc_cell(rw->cell_index)}, NULL};
 	ak_with_owner(rw->owner, build_row, &rb);
 	ak_release(rb.args[0].p);
 	ak_release(rb.args[1].p);
-	ak_path_pop(prev);
+	ak_path_pop_stack(&pf);
+	if (heap.data) ak_buf_free(&heap);
 	rw->el = rb.out;
 }
 
@@ -442,6 +477,45 @@ static bool item_keys(for_t *s, ak_arr *list) {
 	uint32_t n = list ? list->len : 0;
 	s->keys.len = 0;
 	ak_vec_reserve(&s->keys, n);
+	if (n && s->over_path && s->src.by_field && s->src.nf == 1) {
+		uint16_t f0 = s->src.fields[0];
+		ak_val *vals = ak_arr_vals(list);
+		ak_kind kk = s->key_kind;
+		for (uint32_t i = 0; i < n; i++) {
+			ak_struct *item = vals[i].p;
+			ak_val k = item ? item->f[f0] : (ak_val){0};
+			ak_retain_val(k, kk);
+			s->keys.data[i] = k;
+		}
+		s->keys.len = n;
+		return true;
+	}
+	if (n && !s->over_path && s->key_fields) {
+		ak_val *vals = ak_arr_vals(list);
+		ak_kind kk = s->key_kind;
+		if (s->key_nf == 1) {
+			uint16_t f0 = s->key_fields[0];
+			for (uint32_t i = 0; i < n; i++) {
+				ak_struct *item = vals[i].p;
+				ak_val k = item ? item->f[f0] : (ak_val){0};
+				ak_retain_val(k, kk);
+				s->keys.data[i] = k;
+			}
+		} else {
+			for (uint32_t i = 0; i < n; i++) {
+				ak_val v = vals[i];
+				for (uint16_t j = 0; j < s->key_nf; j++) {
+					ak_struct *st = v.p;
+					if (!st) break;
+					v = st->f[s->key_fields[j]];
+				}
+				ak_retain_val(v, kk);
+				s->keys.data[i] = v;
+			}
+		}
+		s->keys.len = n;
+		return true;
+	}
 	for (uint32_t i = 0; i < n; i++) {
 		ak_val k = s->over_path ? ak_fsrc_key(&s->src, list, i, s->key_kind) : key_of(s, ak_arr_vals(list)[i], i);
 		if (ak_error_pending()) {
@@ -454,15 +528,267 @@ static bool item_keys(for_t *s, ak_arr *list) {
 	return true;
 }
 
+static inline void row_sync(for_t *s, ak_row *rw, ak_val it, ak_kind ik, uint32_t i, bool same_idx) {
+	if (s->over_path) {
+		ak_vm_acc_row_set(rw->item_acc, it, ik);
+		if (!same_idx) ak_vm_cell_set(rw->cell_index, (ak_val){.i = i});
+	} else {
+		ak_vm_cell_update(rw->cell_item, it, ik);
+		if (!same_idx) ak_vm_cell_set(rw->cell_index, (ak_val){.i = i});
+	}
+}
+
 // reconcile makes the rows list's, keyed by s->keys.
 static void reconcile(for_t *s, ak_arr *list) {
 	ak_view *f = s->f;
 	ak_ui_root *r = f->r;
 	ak_kind ik = list ? ak_arr_kind(list) : AK_K_INT;
 	uint32_t n = list ? list->len : 0;
-	// The old rows, by key.
+	uint32_t old_n = s->rows.len;
+	ak_val *vals = list ? ak_arr_vals(list) : NULL;
+
+	// Fast path 1: empty -> empty.
+	if (old_n == 0 && n == 0) {
+		s->keys.len = 0;
+		return;
+	}
+
+	// Fast path 2: clear all rows.
+	if (n == 0) {
+		s->gone.len = 0;
+		ak_vec_reserve(&s->gone, old_n);
+		for (uint32_t i = 0; i < old_n; i++) {
+			ak_row *rw = &s->rows.data[i];
+			if (rw->el) {
+				ak_view_take_out(rw->el, true);
+				s->gone.data[s->gone.len++] = rw->el;
+			}
+			ak_row_free(rw, s->key_kind);
+		}
+		ak_view_unlink_many(f, s->gone.data, s->gone.len);
+		s->gone.len = 0;
+		s->rows.len = 0;
+		s->keys.len = 0;
+		return;
+	}
+
+	// Fast path 3: fresh create from empty.
+	if (old_n == 0) {
+		ak_vec_reserve(&s->rows, n);
+		ak_view_kids_reserve(f, n);
+		f->kids.len = 0;
+		ak_effect *eff = s->over_path ? ak_current_effect() : NULL;
+		for (uint32_t i = 0; i < n; i++) {
+			ak_val it = vals[i];
+			ak_val k = s->keys.data[i];
+			ak_row rw = {.key = k, .hash = (uint32_t)ak_val_hash(k, s->key_kind), .old = -1};
+			if (s->over_path) ak_row_make_at(&rw, r, s->row, s->path, s->owner, s->src.acc, eff, it, ik, i, s->key_kind);
+			else ak_row_make(&rw, r, s->row, s->path, s->owner, it, ik, i, s->key_kind);
+			s->rows.data[s->rows.len++] = rw;
+			if (rw.el) {
+				f->kids.data[f->kids.len++] = rw.el;
+				rw.el->parent = f;
+				ak_view_placed(rw.el);
+				ak_view_inherit_dir(f, rw.el);
+			}
+		}
+		s->keys.len = 0;
+		ak_view_mark_kids(f);
+		bool counting = false;
+		uint32_t at = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			ak_view *el = s->rows.data[i].el;
+			if (!el) continue;
+			if (!counting) at = ak_view_native_start(el), counting = true;
+			ak_view_attach_native_at(el, at);
+			at += ak_view_native_count(el);
+		}
+		return;
+	}
+
+	// Trim common prefix and common suffix.
+	uint32_t min_n = old_n < n ? old_n : n;
+	uint32_t head = 0;
+	while (head < min_n && ak_val_eq(s->rows.data[head].key, s->keys.data[head], s->key_kind)) head++;
+	uint32_t tail = 0;
+	while (tail < old_n - head && tail < n - head &&
+	       ak_val_eq(s->rows.data[old_n - 1 - tail].key, s->keys.data[n - 1 - tail], s->key_kind))
+		tail++;
+
+	// Fast path 4: identical key order.
+	if (head == old_n && head == n) {
+		for (uint32_t i = 0; i < n; i++) {
+			ak_release_val(s->keys.data[i], s->key_kind);
+			row_sync(s, &s->rows.data[i], vals[i], ik, i, true);
+		}
+		s->keys.len = 0;
+		return;
+	}
+
+	// Fast path 5: pure append at end.
+	if (head == old_n && n > old_n) {
+		for (uint32_t i = 0; i < old_n; i++) {
+			ak_release_val(s->keys.data[i], s->key_kind);
+			row_sync(s, &s->rows.data[i], vals[i], ik, i, true);
+		}
+		ak_vec_reserve(&s->rows, n);
+		ak_view_kids_reserve(f, f->kids.len + (n - old_n));
+		ak_effect *eff = s->over_path ? ak_current_effect() : NULL;
+		for (uint32_t i = old_n; i < n; i++) {
+			ak_val it = vals[i];
+			ak_val k = s->keys.data[i];
+			ak_row rw = {.key = k, .hash = (uint32_t)ak_val_hash(k, s->key_kind), .old = -1};
+			if (s->over_path) ak_row_make_at(&rw, r, s->row, s->path, s->owner, s->src.acc, eff, it, ik, i, s->key_kind);
+			else ak_row_make(&rw, r, s->row, s->path, s->owner, it, ik, i, s->key_kind);
+			s->rows.data[s->rows.len++] = rw;
+			if (rw.el) {
+				f->kids.data[f->kids.len++] = rw.el;
+				rw.el->parent = f;
+				ak_view_placed(rw.el);
+				ak_view_inherit_dir(f, rw.el);
+			}
+		}
+		s->keys.len = 0;
+		ak_view_mark_kids(f);
+		bool counting = false;
+		uint32_t at = 0;
+		for (uint32_t i = old_n; i < n; i++) {
+			ak_view *el = s->rows.data[i].el;
+			if (!el) continue;
+			if (!counting) at = ak_view_native_start(el), counting = true;
+			ak_view_attach_native_at(el, at);
+			at += ak_view_native_count(el);
+		}
+		return;
+	}
+
+	// Fast path 6: pure removal (truncate or middle remove).
+	if (head + tail == n && old_n > n) {
+		for (uint32_t i = 0; i < head; i++) {
+			ak_release_val(s->keys.data[i], s->key_kind);
+			row_sync(s, &s->rows.data[i], vals[i], ik, i, true);
+		}
+		uint32_t del_end = old_n - tail;
+		for (uint32_t j = 0; j < tail; j++) {
+			uint32_t ni = head + j;
+			ak_release_val(s->keys.data[ni], s->key_kind);
+			row_sync(s, &s->rows.data[del_end + j], vals[ni], ik, ni, false);
+		}
+		s->gone.len = 0;
+		ak_vec_reserve(&s->gone, del_end - head);
+		for (uint32_t i = head; i < del_end; i++) {
+			ak_row *rw = &s->rows.data[i];
+			if (rw->el) {
+				ak_view_take_out(rw->el, true);
+				s->gone.data[s->gone.len++] = rw->el;
+			}
+			ak_row_free(rw, s->key_kind);
+		}
+		ak_view_unlink_many(f, s->gone.data, s->gone.len);
+		s->gone.len = 0;
+		if (tail) memmove(s->rows.data + head, s->rows.data + del_end, tail * sizeof(ak_row));
+		s->rows.len = n;
+		s->keys.len = 0;
+		return;
+	}
+
+	// Fast path 7: pure middle/head insert.
+	if (head + tail == old_n && n > old_n) {
+		for (uint32_t i = 0; i < head; i++) {
+			ak_release_val(s->keys.data[i], s->key_kind);
+			row_sync(s, &s->rows.data[i], vals[i], ik, i, true);
+		}
+		uint32_t added = n - old_n;
+		ak_vec_reserve(&s->rows, n);
+		memmove(s->rows.data + head + added, s->rows.data + head, tail * sizeof(ak_row));
+		ak_effect *eff = s->over_path ? ak_current_effect() : NULL;
+		for (uint32_t i = head; i < head + added; i++) {
+			ak_val it = vals[i];
+			ak_val k = s->keys.data[i];
+			ak_row rw = {.key = k, .hash = (uint32_t)ak_val_hash(k, s->key_kind), .old = -1};
+			if (s->over_path) ak_row_make_at(&rw, r, s->row, s->path, s->owner, s->src.acc, eff, it, ik, i, s->key_kind);
+			else ak_row_make(&rw, r, s->row, s->path, s->owner, it, ik, i, s->key_kind);
+			s->rows.data[i] = rw;
+		}
+		s->rows.len = n;
+		for (uint32_t i = head + added; i < n; i++) {
+			ak_release_val(s->keys.data[i], s->key_kind);
+			row_sync(s, &s->rows.data[i], vals[i], ik, i, false);
+		}
+		s->keys.len = 0;
+		f->kids.len = 0;
+		ak_view_kids_reserve(f, n);
+		for (uint32_t i = 0; i < n; i++) {
+			ak_view *el = s->rows.data[i].el;
+			if (!el) continue;
+			f->kids.data[f->kids.len++] = el;
+			if (i >= head && i < head + added) {
+				el->parent = f;
+				ak_view_placed(el);
+				ak_view_inherit_dir(f, el);
+			}
+		}
+		ak_view_mark_kids(f);
+		bool counting = false;
+		uint32_t at = 0;
+		for (uint32_t i = head; i < head + added; i++) {
+			ak_view *el = s->rows.data[i].el;
+			if (!el) continue;
+			if (!counting) at = ak_view_native_start(el), counting = true;
+			ak_view_attach_native_at(el, at);
+			at += ak_view_native_count(el);
+		}
+		return;
+	}
+
+	// Fast path 8: pure 2-row swap (a = head, b = n - 1 - tail).
+	if (old_n == n) {
+		uint32_t a = head, b = n - 1 - tail;
+		if (a < b && ak_val_eq(s->rows.data[a].key, s->keys.data[b], s->key_kind) &&
+		    ak_val_eq(s->rows.data[b].key, s->keys.data[a], s->key_kind)) {
+			bool pure_swap = true;
+			for (uint32_t i = a + 1; i < b; i++) {
+				if (!ak_val_eq(s->rows.data[i].key, s->keys.data[i], s->key_kind)) {
+					pure_swap = false;
+					break;
+				}
+			}
+			if (pure_swap) {
+				ak_row tmp = s->rows.data[a];
+				s->rows.data[a] = s->rows.data[b];
+				s->rows.data[b] = tmp;
+				for (uint32_t i = 0; i < n; i++) {
+					ak_release_val(s->keys.data[i], s->key_kind);
+					row_sync(s, &s->rows.data[i], vals[i], ik, i, i != a && i != b);
+				}
+				s->keys.len = 0;
+				ak_view *ela = s->rows.data[a].el;
+				ak_view *elb = s->rows.data[b].el;
+				if (ela) ak_view_detach_native(ela);
+				if (elb) ak_view_detach_native(elb);
+				if (f->kids.len == n && ela && elb) {
+					f->kids.data[a] = ela;
+					f->kids.data[b] = elb;
+				} else {
+					f->kids.len = 0;
+					ak_view_kids_reserve(f, n);
+					for (uint32_t i = 0; i < n; i++)
+						if (s->rows.data[i].el) f->kids.data[f->kids.len++] = s->rows.data[i].el;
+				}
+				ak_view_mark_kids(f);
+				if (ela) ak_view_attach_native_at(ela, ak_view_native_start(ela));
+				if (elb) ak_view_attach_native_at(elb, ak_view_native_start(elb));
+				return;
+			}
+		}
+	}
+
+	// General path: hash only the unmatched middle old rows [head, old_end).
+	uint32_t old_end = old_n - tail;
+	uint32_t new_end = n - tail;
+	uint32_t old_mid = old_end - head;
 	uint32_t need = 16;
-	while (need < s->rows.len * 2) need *= 2;
+	while (need < old_mid * 2) need *= 2;
 	if (s->table_cap < need) {
 		ak_free(s->table);
 		s->table = ak_alloc(need * sizeof(uint32_t));
@@ -471,20 +797,35 @@ static void reconcile(for_t *s, ak_arr *list) {
 		memset(s->table, 0, s->table_cap * sizeof(uint32_t));
 	}
 	s->taken.len = 0;
-	ak_vec_reserve(&s->taken, s->rows.len);
-	s->taken.len = s->rows.len;
-	if (s->rows.len) memset(s->taken.data, 0, s->rows.len);
-	for (uint32_t i = 0; i < s->rows.len; i++) {
+	ak_vec_reserve(&s->taken, old_n);
+	s->taken.len = old_n;
+	memset(s->taken.data, 0, old_n);
+	for (uint32_t i = 0; i < head; i++) {
+		s->rows.data[i].old = i;
+		s->taken.data[i] = 1;
+	}
+	for (uint32_t i = head; i < old_end; i++) {
 		ak_row *rw = &s->rows.data[i];
 		rw->old = i;
 		uint32_t j = rw->hash & (s->table_cap - 1);
 		while (s->table[j]) j = (j + 1) & (s->table_cap - 1);
 		s->table[j] = i + 1;
 	}
+	for (uint32_t i = old_end; i < old_n; i++) {
+		s->rows.data[i].old = i;
+		s->taken.data[i] = 1;
+	}
 	s->next.len = 0;
 	ak_vec_reserve(&s->next, n);
-	for (uint32_t i = 0; i < n; i++) {
-		ak_val it = ak_arr_vals(list)[i];
+	for (uint32_t i = 0; i < head; i++) {
+		ak_row rw = s->rows.data[i];
+		ak_release_val(s->keys.data[i], s->key_kind);
+		row_sync(s, &rw, vals[i], ik, i, true);
+		s->next.data[s->next.len++] = rw;
+	}
+	ak_effect *eff = s->over_path ? ak_current_effect() : NULL;
+	for (uint32_t i = head; i < new_end; i++) {
+		ak_val it = vals[i];
 		ak_val k = s->keys.data[i];
 		uint32_t hash = (uint32_t)ak_val_hash(k, s->key_kind);
 		uint32_t o = find_old(s, k, hash);
@@ -492,22 +833,29 @@ static void reconcile(for_t *s, ak_arr *list) {
 			s->taken.data[o] = 1;
 			ak_row rw = s->rows.data[o];
 			ak_release_val(k, s->key_kind);
-			if (s->over_path) ak_row_move(&rw, it, ik, i);
-			else ak_row_update(&rw, it, ik, i);
-			ak_vec_push(&s->next, rw);
+			row_sync(s, &rw, it, ik, i, o == i);
+			s->next.data[s->next.len++] = rw;
 			continue;
 		}
 		ak_row rw = {.key = k, .hash = hash, .old = -1};
-		if (s->over_path) ak_row_make_at(&rw, r, s->row, s->path, s->owner, s->src.acc, ak_current_effect(), it, ik, i, s->key_kind);
+		if (s->over_path) ak_row_make_at(&rw, r, s->row, s->path, s->owner, s->src.acc, eff, it, ik, i, s->key_kind);
 		else ak_row_make(&rw, r, s->row, s->path, s->owner, it, ik, i, s->key_kind);
-		ak_vec_push(&s->next, rw);
+		s->next.data[s->next.len++] = rw;
+	}
+	for (uint32_t j = 0; j < tail; j++) {
+		uint32_t oi = old_end + j;
+		uint32_t ni = new_end + j;
+		ak_row rw = s->rows.data[oi];
+		ak_release_val(s->keys.data[ni], s->key_kind);
+		row_sync(s, &rw, vals[ni], ik, ni, oi == ni);
+		s->next.data[s->next.len++] = rw;
 	}
 	s->keys.len = 0;  // released, or the new rows'
 
 	// Removed rows: each destroyed and its row freed, in order; then out
 	// of the fragment's kids and their boxes' parent, all at once.
 	s->gone.len = 0;
-	for (uint32_t i = 0; i < s->rows.len; i++) {
+	for (uint32_t i = head; i < old_end; i++) {
 		if (s->taken.data[i]) continue;
 		ak_row *rw = &s->rows.data[i];
 		if (rw->el) {
@@ -528,7 +876,7 @@ static void reconcile(for_t *s, ak_arr *list) {
 	// The fragment's children, in the new order: the kept rows' views
 	// keep their references, the new ones' pass to it.
 	f->kids.len = 0;
-	ak_vec_reserve(&f->kids, s->next.len);
+	ak_view_kids_reserve(f, s->next.len);
 	for (uint32_t i = 0; i < s->next.len; i++) {
 		ak_row *rw = &s->next.data[i];
 		if (!rw->el) continue;
@@ -554,10 +902,11 @@ static void reconcile(for_t *s, ak_arr *list) {
 		}
 		if (counting) at += ak_view_native_count(rw->el);
 	}
-	// next is the rows now.
-	ak_vec_free(&s->rows);
+	// Swap next and rows buffers so the backing array is reused.
+	ak_row *old_data = s->rows.data;
+	uint32_t old_cap = s->rows.cap;
 	s->rows.data = s->next.data, s->rows.len = s->next.len, s->rows.cap = s->next.cap;
-	s->next.data = NULL, s->next.len = s->next.cap = 0;
+	s->next.data = old_data, s->next.len = 0, s->next.cap = old_cap;
 }
 
 typedef struct {
@@ -623,6 +972,7 @@ static void for_drop(void *ctx) {
 	ak_vec_free(&s->gone);
 	ak_vec_free(&s->keys);
 	ak_free(s->table);
+	ak_free(s->key_fields);
 	if (s->over_path) ak_fsrc_free(&s->src);
 	ak_release(s->f);
 	ak_release(s->items);
@@ -638,7 +988,15 @@ static ak_view *for_new(ak_closure *items, ak_closure *key, void *acc, ak_val pk
 	for_t *s = ak_alloc(sizeof *s);
 	s->f = ak_retain(f);
 	s->items = ak_retain(items);
-	s->key = ak_retain(key);
+	if (key && ((ak_obj *)key)->tag == AK_TAG_STR) {
+		ak_str *kf = (ak_str *)key;
+		s->key_nf = (uint16_t)(kf->len / 3);
+		s->key_fields = ak_alloc(sizeof(uint16_t) * (s->key_nf ? s->key_nf : 1));
+		for (uint16_t j = 0; j < s->key_nf; j++)
+			s->key_fields[j] = (uint16_t)((uint8_t)kf->data[3 * j + 1] | (uint8_t)kf->data[3 * j + 2] << 8);
+	} else {
+		s->key = ak_retain(key);
+	}
 	s->row = ak_retain(row);
 	s->key_kind = key || pkey.p ? key_kind : AK_K_INT;
 	if (acc) {

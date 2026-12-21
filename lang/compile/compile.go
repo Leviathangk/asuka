@@ -273,7 +273,9 @@ func Dir(dir string, opts *Options) (*Result, error) {
 		o.Catalogs = cs
 		opts = &o
 	}
-	l := &loader{fset: syntax.NewFileSet(), opts: opts, units: map[string]*unit{}}
+	fset := syntax.NewFileSet()
+	check.SeedFileSet(fset)
+	l := &loader{fset: fset, opts: opts, units: map[string]*unit{}}
 	// A package of the standard library's or the platform SDK's (its own
 	// tests, asuka test platform/term) is compiled as its import path, which
 	// its native fns are the runtime's under.
@@ -318,7 +320,9 @@ func Files(files map[string][]byte, opts *Options) *Result {
 	if opts == nil {
 		opts = &Options{}
 	}
-	l := &loader{fset: syntax.NewFileSet(), opts: opts, units: map[string]*unit{}}
+	fset := syntax.NewFileSet()
+	check.SeedFileSet(fset)
+	l := &loader{fset: fset, opts: opts, units: map[string]*unit{}}
 	root := l.loadSources("", "", ".", files)
 	return l.compile(root)
 }
@@ -520,8 +524,26 @@ func retired(ip string) string {
 	return "no package " + ip + ": the asuka/ prefix is retired; the standard library is std/<name>, the platform SDK platform/<name> (https://asuka.egoist.dev/docs/stdlib)"
 }
 
+func (l *loader) hasExtendConforms() bool {
+	for _, u := range l.units {
+		for _, f := range u.files {
+			for _, d := range f.Decls {
+				if ed, ok := d.(*syntax.ExtendDecl); ok && len(ed.Conforms) > 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (l *loader) compile(root *unit) *Result {
-	c := check.NewChecker(l.fset)
+	var c *check.Checker
+	if l.hasExtendConforms() {
+		c = check.NewCheckerMutablePrelude(l.fset)
+	} else {
+		c = check.NewChecker(l.fset)
+	}
 	res := &Result{Fset: l.fset, Platform: l.opts.Platform.Or(), PlatformFiles: l.platformFiles}
 	vdir := root.dir
 	if l.opts.Project != "" {

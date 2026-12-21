@@ -70,13 +70,16 @@ static bool key_eq(const ak_mkey *a, const ak_mkey *b) {
 }
 
 void ak_mcache_init(ak_mcache *m) {
-	m->cur = ak_alloc(AK_MCACHE_SLOTS * sizeof(ak_mentry));
-	m->old = ak_alloc(AK_MCACHE_SLOTS * sizeof(ak_mentry));
+	m->cur_cap = AK_MCACHE_INIT_SLOTS;
+	m->old_cap = 0;
+	m->cur = ak_alloc(m->cur_cap * sizeof(ak_mentry));
+	m->old = NULL;
 	m->ncur = m->nold = 0;
 }
 
-static void clear_table(ak_mentry *t) {
-	for (uint32_t i = 0; i < AK_MCACHE_SLOTS; i++) {
+static void clear_table(ak_mentry *t, uint32_t cap) {
+	if (!t) return;
+	for (uint32_t i = 0; i < cap; i++) {
 		if (!t[i].hash) continue;
 		ak_release(t[i].k.text);
 		ak_release(t[i].k.text2);
@@ -87,8 +90,8 @@ static void clear_table(ak_mentry *t) {
 
 void ak_mcache_clear(ak_mcache *m) {
 	if (!m->cur) return;
-	clear_table(m->cur);
-	clear_table(m->old);
+	clear_table(m->cur, m->cur_cap);
+	clear_table(m->old, m->old_cap);
 	m->ncur = m->nold = 0;
 }
 
@@ -97,10 +100,12 @@ void ak_mcache_free(ak_mcache *m) {
 	ak_free(m->cur);
 	ak_free(m->old);
 	m->cur = m->old = NULL;
+	m->cur_cap = m->old_cap = 0;
 }
 
-static ak_mentry *find(ak_mentry *t, const ak_mkey *k, uint32_t hash) {
-	for (uint32_t i = hash & (AK_MCACHE_SLOTS - 1);; i = (i + 1) & (AK_MCACHE_SLOTS - 1)) {
+static ak_mentry *find(ak_mentry *t, uint32_t cap, const ak_mkey *k, uint32_t hash) {
+	uint32_t mask = cap - 1;
+	for (uint32_t i = hash & mask;; i = (i + 1) & mask) {
 		if (!t[i].hash) return &t[i];  // where it would go
 		if (t[i].hash == hash && key_eq(&t[i].k, k)) return &t[i];
 	}
@@ -109,33 +114,62 @@ static ak_mentry *find(ak_mentry *t, const ak_mkey *k, uint32_t hash) {
 static ak_measured entry_value(const ak_mentry *e) { return (ak_measured){e->w, e->h, e->max_w, e->max_h}; }
 
 bool ak_mcache_get(ak_mcache *m, const ak_mkey *k, uint32_t hash, ak_measured *out) {
-	ak_mentry *e = find(m->cur, k, hash);
+	ak_mentry *e = find(m->cur, m->cur_cap, k, hash);
 	if (e->hash) {
 		*out = entry_value(e);
 		m->hits++;
 		return true;
 	}
-	e = find(m->old, k, hash);
-	if (e->hash) {
-		*out = entry_value(e);
-		m->hits++;
-		ak_mcache_put(m, k, hash, out);
-		return true;
+	if (m->old) {
+		e = find(m->old, m->old_cap, k, hash);
+		if (e->hash) {
+			*out = entry_value(e);
+			m->hits++;
+			ak_mcache_put(m, k, hash, out);
+			return true;
+		}
 	}
 	return false;
 }
 
-void ak_mcache_put(ak_mcache *m, const ak_mkey *k, uint32_t hash, const ak_measured *v) {
-	if (m->ncur >= AK_MCACHE_MAX) {
-		// The current generation is full: it becomes the old one.
-		clear_table(m->old);
-		ak_mentry *t = m->old;
-		m->old = m->cur;
-		m->cur = t;
-		m->nold = m->ncur;
-		m->ncur = 0;
+static void grow_cur(ak_mcache *m) {
+	uint32_t ncap = m->cur_cap * 2;
+	ak_mentry *nt = ak_alloc(ncap * sizeof(ak_mentry));
+	uint32_t mask = ncap - 1;
+	for (uint32_t i = 0; i < m->cur_cap; i++) {
+		if (!m->cur[i].hash) continue;
+		uint32_t j = m->cur[i].hash & mask;
+		while (nt[j].hash) j = (j + 1) & mask;
+		nt[j] = m->cur[i];
 	}
-	ak_mentry *e = find(m->cur, k, hash);
+	ak_free(m->cur);
+	m->cur = nt;
+	m->cur_cap = ncap;
+}
+
+void ak_mcache_put(ak_mcache *m, const ak_mkey *k, uint32_t hash, const ak_measured *v) {
+	if (m->ncur >= m->cur_cap / 2) {
+		if (m->cur_cap < AK_MCACHE_SLOTS) {
+			grow_cur(m);
+		} else {
+			// The current generation is full: it becomes the old one.
+			if (!m->old) {
+				m->old_cap = AK_MCACHE_SLOTS;
+				m->old = ak_alloc(m->old_cap * sizeof(ak_mentry));
+			} else {
+				clear_table(m->old, m->old_cap);
+			}
+			ak_mentry *t = m->old;
+			uint32_t tc = m->old_cap;
+			m->old = m->cur;
+			m->old_cap = m->cur_cap;
+			m->cur = t;
+			m->cur_cap = tc;
+			m->nold = m->ncur;
+			m->ncur = 0;
+		}
+	}
+	ak_mentry *e = find(m->cur, m->cur_cap, k, hash);
 	if (e->hash) {
 		e->w = v->w, e->h = v->h, e->max_w = v->max_w, e->max_h = v->max_h;
 		return;

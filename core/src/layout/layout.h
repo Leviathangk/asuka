@@ -317,6 +317,10 @@ void ak_lpass_free(ak_lpass *p);
 
 // ak_lnode_new makes a node with ak_lstyle_default, dirty.
 ak_lnode *ak_lnode_new(void);
+// Embedded node storage (for ak_view to allocate view + box in one block).
+size_t ak_lnode_sizeof(void);
+void ak_lnode_init(ak_lnode *n);
+void ak_lnode_destroy(ak_lnode *n);
 // ak_lnode_free removes n from its parent, orphans its children and
 // frees it.
 void ak_lnode_free(ak_lnode *n);

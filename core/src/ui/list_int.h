@@ -45,11 +45,16 @@ typedef struct {
 typedef struct list_t {
 	ak_view *e;  // the List
 	ak_closure *items, *key, *row;
+	uint16_t *key_fields;  // direct field-path key for non-path List
+	uint16_t key_nf;
 	ak_kind key_kind;
 	ak_owner *owner;   // what the List was made under: its rows' owners' parent
 	ak_arr *list;      // the items, retained
 	lid *ids, *next_ids;
 	uint32_t ids_cap, next_cap;
+	uint32_t ids_count;
+	bool has_dups;
+	AK_VEC(ak_val) last_keys;  // keys in order from last update (when over_path && !has_dups && !has_sections && !tbl)
 	int64_t next;      // the last ID made
 	AK_VEC(lcell *) cells;  // bound, in the order they were
 	AK_VEC(int64_t) order;  // the items' IDs, in order (scratch)

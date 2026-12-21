@@ -2,9 +2,54 @@ package ir
 
 import (
 	"math"
+	"math/bits"
 
 	bc "github.com/egoist/asuka/lang/bytecode"
 )
+
+// Lookup tables indexed by bc.Op (avoids string switches and map lookups).
+var (
+	inverseOp    [256]bc.Op
+	inverseSwap  [256]bool
+	isCondJump   [256]bool
+	freshOp      [256]bool
+	cseOpTable   [256]bool
+	selectKonst  [256]bool
+)
+
+func init() {
+	setInv := func(a, b bc.Op, swap bool) {
+		inverseOp[a] = b
+		inverseSwap[a] = swap
+		isCondJump[a] = true
+	}
+	setInv(opJT, opJF, false)
+	setInv(opJF, opJT, false)
+	setInv(opJNONE, opJSOME, false)
+	setInv(opJSOME, opJNONE, false)
+	setInv(opJLTI, opJLEI, true)
+	setInv(opJLEI, opJLTI, true)
+	setInv(opJEQI, opJNEI, false)
+	setInv(opJNEI, opJEQI, false)
+	setInv(opJLTIS, opJGEIS, false)
+	setInv(opJGEIS, opJLTIS, false)
+	setInv(opJLEIS, opJGTIS, false)
+	setInv(opJGTIS, opJLEIS, false)
+	setInv(opJEQIS, opJNEIS, false)
+	setInv(opJNEIS, opJEQIS, false)
+
+	for _, n := range splitNames("NEWS NEWA NEWE NEWM CLOS BOX") {
+		freshOp[op(n)] = true
+	}
+	for _, n := range splitNames("ADDI SUBI MULI DIVI MODI NEGI WADDI WSUBI WMULI ADDIK EQI NEI LTI LEI BAND BOR BXOR BNOT SHL SHR " +
+		"ADDF SUBF MULF DIVF MODF NEGF EQF NEF LTF LEF I2F F2I NOT ISNONE LTS EQ NE LEN ECASE ISSHAPE " +
+		"ADDIS SUBIS MULIS DIVIS MODIS DIVIK MODIK GETF GETP IDX IDXF") {
+		cseOpTable[op(n)] = true
+	}
+	for _, x := range []bc.Op{opADDI, opSUBI, opMULI, opDIVI, opMODI, opWADDI, opWSUBI, opEQI, opNEI, opLTI, opLEI} {
+		selectKonst[x] = true
+	}
+}
 
 // ---------------------------------------------------------------------
 // Handlers, unreachable code, jumps
@@ -14,12 +59,15 @@ import (
 // place back as an error leaves, when nothing in it can fail.
 func (o *optimizer) dropDeadHandlers() {
 	f := o.f
+	if len(f.Handlers) == 0 {
+		return
+	}
 	hs := f.Handlers[:0]
 	for _, h := range f.Handlers {
 		s, e, _ := o.handlerRange(h)
 		live := false
 		for i := s; i < e && i < len(f.Code); i++ {
-			if o.throwsHere(&f.Code[i]) {
+			if opInfos[f.Code[i].Op].throws {
 				live = true
 				break
 			}
@@ -28,6 +76,7 @@ func (o *optimizer) dropDeadHandlers() {
 			hs = append(hs, h)
 		} else {
 			o.changed = true
+			o.cfgDirty = true
 		}
 	}
 	f.Handlers = hs
@@ -36,17 +85,25 @@ func (o *optimizer) dropDeadHandlers() {
 // unreachable deletes what no path from the function's start reaches:
 // a dropped handler's code, what follows a return.
 func (o *optimizer) unreachable() {
+	if len(o.blocks) <= 1 {
+		return
+	}
 	code := o.f.Code
-	seen := make([]bool, len(code))
-	stack := []int{0}
+	n := len(code)
+	if cap(o.flowHave) < n {
+		o.flowHave = make([]bool, n)
+	}
+	seen := o.flowHave[:n]
+	clear(seen)
+	stack := append(o.flowWork[:0], 0)
 	for len(stack) > 0 {
 		i := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		for i < len(code) && !seen[i] {
+		for i < n && !seen[i] {
 			seen[i] = true
 			in := &code[i]
 			info := &opInfos[in.Op]
-			if h := o.handlerOf[i]; h >= 0 && o.throwsHere(in) {
+			if h := o.handlerOf[i]; h >= 0 && info.throws {
 				stack = append(stack, h)
 			}
 			if info.jump >= 0 {
@@ -58,6 +115,7 @@ func (o *optimizer) unreachable() {
 			i++
 		}
 	}
+	o.flowWork = stack[:0]
 	for i := range code {
 		if !seen[i] && code[i].Op != opNOP {
 			o.nop(i)
@@ -68,7 +126,12 @@ func (o *optimizer) unreachable() {
 // targets marks the instructions a jump or a handler goes to.
 func (o *optimizer) targets() []bool {
 	code := o.f.Code
-	t := make([]bool, len(code)+1)
+	need := len(code) + 1
+	if cap(o.targeted) < need {
+		o.targeted = make([]bool, need)
+	}
+	t := o.targeted[:need]
+	clear(t)
 	for i := range code {
 		if opInfos[code[i].Op].jump >= 0 {
 			t[o.target(&code[i])] = true
@@ -82,22 +145,11 @@ func (o *optimizer) targets() []bool {
 
 // next is the first instruction from i on that isn't a NOP.
 func (o *optimizer) next(i int) int {
-	for i < len(o.f.Code) && o.f.Code[i].Op == opNOP {
+	code := o.f.Code
+	for i < len(code) && code[i].Op == opNOP {
 		i++
 	}
 	return i
-}
-
-// inverse is the jump on the opposite condition: a's operands, with the
-// result's order (swap: the registers' order is swapped).
-var inverse = map[string]struct {
-	op   string
-	swap bool
-}{
-	"JT": {"JF", false}, "JF": {"JT", false}, "JNONE": {"JSOME", false}, "JSOME": {"JNONE", false},
-	"JLTI": {"JLEI", true}, "JLEI": {"JLTI", true}, "JEQI": {"JNEI", false}, "JNEI": {"JEQI", false},
-	"JLTIS": {"JGEIS", false}, "JGEIS": {"JLTIS", false}, "JLEIS": {"JGTIS", false}, "JGTIS": {"JLEIS", false},
-	"JEQIS": {"JNEIS", false}, "JNEIS": {"JEQIS", false},
 }
 
 // threadJumps sends a jump to a jump where that one goes, deletes jumps
@@ -106,6 +158,9 @@ var inverse = map[string]struct {
 func (o *optimizer) threadJumps() {
 	f := o.f
 	code := f.Code
+	if len(o.blocks) <= 1 && (len(code) == 0 || opInfos[code[len(code)-1].Op].jump < 0) {
+		return
+	}
 	targeted := o.targets()
 	for i := range code {
 		in := &code[i]
@@ -124,10 +179,11 @@ func (o *optimizer) threadJumps() {
 			}
 			in.Args[j] = code[t].Args[0]
 			o.changed = true
+			o.cfgDirty = true
 		}
 		t := o.next(o.target(in))
 		nx := o.next(i + 1)
-		_, cond := inverse[bc.Ops[in.Op].Name]
+		cond := isCondJump[in.Op]
 		switch {
 		case t == nx && (in.Op == opJMP || cond):
 			o.nop(i)
@@ -136,32 +192,33 @@ func (o *optimizer) threadJumps() {
 			*in = code[t]
 			in.Line = line
 			o.changed = true
+			o.cfgDirty = true
 		case in.Op == opJMP && t < len(code) && t <= i && o.rotates(t, nx):
 			// A loop's jump back to its test, which leaves the loop for
 			// what follows the jump: the test, the other way round,
 			// jumping back into the loop's body (one jump a turn, not
 			// two).
 			c := code[t]
-			inv := inverse[bc.Ops[c.Op].Name]
 			body := f.NewLabel()
 			f.labels[body] = o.next(t + 1)
 			jj := int(opInfos[c.Op].jump)
-			c.Op = op(inv.op)
-			if inv.swap {
+			if inverseSwap[c.Op] {
 				c.Args[0], c.Args[1] = c.Args[1], c.Args[0]
 			}
+			c.Op = inverseOp[c.Op]
 			c.Args[jj] = int32(body)
 			c.Line = in.Line
 			*in = c
 			o.changed = true
+			o.cfgDirty = true
 		case cond && nx < len(code) && code[nx].Op == opJMP && !targeted[nx] && t == o.next(nx+1):
 			// JF c, L1; JMP L2; L1: — JT c, L2.
-			inv := inverse[bc.Ops[in.Op].Name]
-			in.Op = op(inv.op)
-			if inv.swap {
+			if inverseSwap[in.Op] {
 				in.Args[0], in.Args[1] = in.Args[1], in.Args[0]
 			}
+			in.Op = inverseOp[in.Op]
 			in.Args[j] = code[nx].Args[0]
+			o.cfgDirty = true
 			o.nop(nx)
 		}
 	}
@@ -172,7 +229,7 @@ func (o *optimizer) threadJumps() {
 // back to it at nx-1 can be replaced with.
 func (o *optimizer) rotates(t, nx int) bool {
 	c := &o.f.Code[t]
-	if _, ok := inverse[bc.Ops[c.Op].Name]; !ok {
+	if !isCondJump[c.Op] {
 		return false
 	}
 	return o.next(o.target(c)) == nx && o.next(t+1) != nx
@@ -184,17 +241,60 @@ func (o *optimizer) rotates(t, nx int) bool {
 func (o *optimizer) hoistConstants() {
 	f := o.f
 	code := f.Code
-	defs := make([]int, o.n)
-	for i := range code {
-		o.writes(&code[i], func(r int) { defs[r]++ })
+	// Quick check: any backward jump?
+	hasLoop := false
+	for q := range code {
+		if opInfos[code[q].Op].jump >= 0 && o.target(&code[q]) <= q {
+			hasLoop = true
+			break
+		}
 	}
-	// What's inside a loop: between a jump back and where it goes.
+	if !hasLoop {
+		return
+	}
 	inLoop := make([]bool, len(code))
+	hasConstInLoop := false
 	for q := range code {
 		if opInfos[code[q].Op].jump >= 0 {
 			if t := o.target(&code[q]); t <= q {
 				for i := t; i <= q; i++ {
-					inLoop[i] = true
+					if !inLoop[i] {
+						inLoop[i] = true
+						op := code[i].Op
+						if op == opKSMALL || op == opKINT || op == opKFLOAT {
+							hasConstInLoop = true
+						}
+					}
+				}
+			}
+		}
+	}
+	if !hasConstInLoop {
+		return
+	}
+	defs := make([]int, o.n)
+	for i := range code {
+		in := &code[i]
+		info := &opInfos[in.Op]
+		if info.unknown {
+			for r := 0; r < o.n; r++ {
+				defs[r]++
+			}
+			continue
+		}
+		if r := kill(in); r >= 0 {
+			defs[r]++
+		}
+		if info.maydef >= 0 {
+			defs[in.Args[info.maydef]]++
+		}
+		if info.inout >= 0 {
+			defs[in.Args[info.inout]]++
+		}
+		if info.blockWrites && !o.p.notMut(in) {
+			if s, n := o.blockRange(in); n > 0 {
+				for r := s; r < s+n; r++ {
+					defs[r]++
 				}
 			}
 		}
@@ -204,8 +304,8 @@ func (o *optimizer) hoistConstants() {
 	// it can't prove unchanged slowly.
 	literal := make([]bool, o.n)
 	for i := range code {
-		switch bc.Ops[code[i].Op].Name {
-		case "DIVI", "MODI", "SHL", "SHR":
+		switch code[i].Op {
+		case opDIVI, opMODI, opSHL, opSHR:
 			literal[code[i].Args[2]] = true
 		}
 	}
@@ -232,117 +332,40 @@ func (o *optimizer) hoistConstants() {
 			f.labels[l] = i + len(hoist)
 		}
 	}
+	o.cfgDirty = true
 }
 
 // ---------------------------------------------------------------------
-// Forward analyses: copies, constants, references known to be none
+// Forward analyses: references known to be none, copies, constants
 
-// flow runs a forward analysis over the blocks: state s is copied into
-// each block's start (meet merges a predecessor's into it, reporting a
-// change), and step moves it over an instruction. An error thrown at an
-// instruction goes to its handler with the state before it.
-type flow[S any] struct {
-	entry func() S
-	clone func(S) S
-	// meet merges from into into (nil into: from's copy), reporting a change.
-	meet func(into *S, from S, first bool) bool
-	step func(i int, s S)
-}
-
-func runFlow[S any](o *optimizer, fl flow[S]) []S {
-	nb := len(o.blocks)
-	in := make([]S, nb)
-	have := make([]bool, nb)
-	in[0] = fl.entry()
-	have[0] = true
-	work := []int{0}
-	queued := make([]bool, nb)
-	queued[0] = true
-	code := o.f.Code
-	push := func(b int, s S) {
-		if !have[b] {
-			in[b] = fl.clone(s)
-			have[b] = true
-		} else if !fl.meet(&in[b], s, false) {
-			return
-		}
-		if !queued[b] {
-			queued[b] = true
-			work = append(work, b)
-		}
-	}
-	for len(work) > 0 {
-		b := work[0]
-		work = work[1:]
-		queued[b] = false
-		s := fl.clone(in[b])
-		bl := &o.blocks[b]
-		for i := bl.start; i < bl.end; i++ {
-			if h := o.handlerOf[i]; h >= 0 && h < len(code) && o.throwsHere(&code[i]) {
-				push(o.blockOf[h], s)
-			}
-			fl.step(i, s)
-		}
-		for _, sb := range bl.succ() {
-			push(sb, s)
-		}
-	}
-	for b := range in {
-		if !have[b] {
-			in[b] = fl.entry() // unreachable: anything goes
-		}
-	}
-	return in
-}
-
-// replay runs step over block b's instructions from its in state,
-// calling visit before each.
-func replay[S any](o *optimizer, fl flow[S], in []S, b int, visit func(i int, s S)) {
-	s := fl.clone(in[b])
-	bl := &o.blocks[b]
-	for i := bl.start; i < bl.end; i++ {
-		visit(i, s)
-		fl.step(i, s)
-	}
-}
-
-// noneFlow: the reference registers known to hold none. At the start,
-// every one but the parameters does (a frame's registers start none).
-func (o *optimizer) noneFlow() flow[regset] {
+func (o *optimizer) noneEntry(dst regset) {
+	clear(dst)
 	f := o.f
-	return flow[regset]{
-		entry: func() regset {
-			s := newRegset(o.n)
-			for r := f.NParams; r < o.n; r++ {
-				if f.Kinds[r] == bc.KRef {
-					s.add(r)
-				}
-			}
-			return s
-		},
-		clone: func(s regset) regset { t := newRegset(o.n); t.copyFrom(s); return t },
-		meet:  func(into *regset, from regset, _ bool) bool { return into.intersect(from) },
-		step: func(i int, s regset) {
-			in := &f.Code[i]
-			name := bc.Ops[in.Op].Name
-			wasNone := false
-			if in.Op == opMOVR {
-				wasNone = s.has(int(in.Args[1]))
-			}
-			o.writes(in, s.del)
-			switch name {
-			case "CLR", "KNONE", "THROW", "RETHROW":
-				s.add(int(in.Args[0]))
-			case "MOVR":
-				if wasNone {
-					s.add(int(in.Args[0]))
-				}
-			case "CPUT", "CPUTP":
-				if r := int(in.Args[1]); f.Kinds[r] == bc.KRef {
-					s.add(r)
-				}
-			}
-		},
+	for r := f.NParams; r < o.n; r++ {
+		if f.Kinds[r] == bc.KRef {
+			dst.add(r)
+		}
+	}
+}
+
+func (o *optimizer) noneStep(i int, s regset) {
+	in := &o.f.Code[i]
+	wasNone := false
+	if in.Op == opMOVR {
+		wasNone = s.has(int(in.Args[1]))
+	}
+	o.delWrites(in, s)
+	switch in.Op {
+	case opCLR, opKNONE, opTHROW, opRETHROW:
+		s.add(int(in.Args[0]))
+	case opMOVR:
+		if wasNone {
+			s.add(int(in.Args[0]))
+		}
+	case opCPUT, opCPUTP:
+		if r := int(in.Args[1]); o.f.Kinds[r] == bc.KRef {
+			s.add(r)
+		}
 	}
 }
 
@@ -350,18 +373,85 @@ func (o *optimizer) noneFlow() flow[regset] {
 // analysis's state at each block's start, and a block's instructions'
 // states replayed from it as they're asked for (one block's at a time,
 // in a buffer reused).
-func (o *optimizer) noneBefore() *noneSets {
-	fl := o.noneFlow()
-	return &noneSets{o: o, fl: fl, in: runFlow(o, fl), blk: -1, w: (o.n + 63) / 64}
+func (o *optimizer) noneBefore() noneSets {
+	nb := len(o.blocks)
+	w := (o.n + 63) / 64
+	need := nb * w
+	if cap(o.noneSlab) < need {
+		o.noneSlab = make([]uint64, need)
+	}
+	slab := o.noneSlab[:need]
+	if cap(o.noneIn) < nb {
+		o.noneIn = make([]regset, nb)
+	}
+	in := o.noneIn[:nb]
+	for b := range in {
+		in[b] = slab[b*w : (b+1)*w : (b+1)*w]
+	}
+	o.noneEntry(in[0])
+	if nb > 1 {
+		if cap(o.noneTmp) < w {
+			o.noneTmp = make([]uint64, w)
+		}
+		s := regset(o.noneTmp[:w])
+		if cap(o.flowHave) < nb {
+			o.flowHave = make([]bool, nb)
+		}
+		have := o.flowHave[:nb]
+		clear(have)
+		have[0] = true
+		if cap(o.flowQueued) < nb {
+			o.flowQueued = make([]bool, nb)
+		}
+		queued := o.flowQueued[:nb]
+		clear(queued)
+		queued[0] = true
+		work := append(o.flowWork[:0], 0)
+		head := 0
+		code := o.f.Code
+		push := func(b int) {
+			if !have[b] {
+				in[b].copyFrom(s)
+				have[b] = true
+			} else if !in[b].intersect(s) {
+				return
+			}
+			if !queued[b] {
+				queued[b] = true
+				work = append(work, b)
+			}
+		}
+		for head < len(work) {
+			b := work[head]
+			head++
+			queued[b] = false
+			s.copyFrom(in[b])
+			bl := &o.blocks[b]
+			for i := bl.start; i < bl.end; i++ {
+				if h := o.handlerOf[i]; h >= 0 && h < len(code) && opInfos[code[i].Op].throws {
+					push(o.blockOf[h])
+				}
+				o.noneStep(i, s)
+			}
+			for _, sb := range bl.succ() {
+				push(sb)
+			}
+		}
+		o.flowWork = work[:0]
+		for b := 1; b < nb; b++ {
+			if !have[b] {
+				o.noneEntry(in[b])
+			}
+		}
+	}
+	return noneSets{o: o, in: in, blk: -1, w: w}
 }
 
 type noneSets struct {
 	o   *optimizer
-	fl  flow[regset]
 	in  []regset
 	blk int
 	w   int
-	buf []uint64
 }
 
 // has reports whether register r is known to hold none before
@@ -373,20 +463,47 @@ func (n *noneSets) has(i, r int) bool {
 	if b != n.blk {
 		n.blk = b
 		size := (bl.end - bl.start) * n.w
-		if cap(n.buf) < size {
-			n.buf = make([]uint64, size)
+		if cap(o.noneBuf) < size {
+			o.noneBuf = make([]uint64, size)
 		}
-		n.buf = n.buf[:size]
-		replay(o, n.fl, n.in, b, func(k int, s regset) { copy(n.buf[(k-bl.start)*n.w:], s) })
+		o.noneBuf = o.noneBuf[:size]
+		if cap(o.noneTmp) < n.w {
+			o.noneTmp = make([]uint64, n.w)
+		}
+		s := regset(o.noneTmp[:n.w])
+		s.copyFrom(n.in[b])
+		for k := bl.start; k < bl.end; k++ {
+			copy(o.noneBuf[(k-bl.start)*n.w:], s)
+			o.noneStep(k, s)
+		}
 	}
-	return n.buf[(i-bl.start)*n.w+r>>6]&(1<<(r&63)) != 0
+	return o.noneBuf[(i-bl.start)*n.w+r>>6]&(1<<(r&63)) != 0
 }
 
 // has reports whether f's code has an instruction of one of ops.
 func (o *optimizer) has(ops ...bc.Op) bool {
-	for i := range o.f.Code {
+	code := o.f.Code
+	if len(ops) == 1 {
+		op0 := ops[0]
+		for i := range code {
+			if code[i].Op == op0 {
+				return true
+			}
+		}
+		return false
+	}
+	if len(ops) == 2 {
+		op0, op1 := ops[0], ops[1]
+		for i := range code {
+			if code[i].Op == op0 || code[i].Op == op1 {
+				return true
+			}
+		}
+		return false
+	}
+	for i := range code {
 		for _, op := range ops {
-			if o.f.Code[i].Op == op {
+			if code[i].Op == op {
 				return true
 			}
 		}
@@ -407,76 +524,258 @@ func (o *optimizer) copyProp() {
 	if !o.has(opMOV, opMOVR) {
 		return
 	}
-	type copies map[int32]int32 // d → s
-	fl := flow[copies]{
-		entry: func() copies { return copies{} },
-		clone: func(c copies) copies {
-			d := make(copies, len(c))
-			for k, v := range c {
-				d[k] = v
-			}
-			return d
-		},
-		meet: func(into *copies, from copies, _ bool) bool {
-			changed := false
-			for k, v := range *into {
-				if w, ok := from[k]; !ok || w != v {
-					delete(*into, k)
-					changed = true
-				}
-			}
-			return changed
-		},
+	n := o.n
+	nb := len(o.blocks)
+	w := (n + 63) / 64
+	code := f.Code
+	if cap(o.copyCur) < n {
+		o.copyCur = make([]int32, n)
 	}
-	fl.step = func(i int, c copies) {
-		in := &f.Code[i]
-		o.writes(in, func(w int) {
-			delete(c, int32(w))
-			for k, v := range c {
-				if v == int32(w) {
-					delete(c, k)
+	cur := o.copyCur[:n]
+	if cap(o.copyCurHas) < w {
+		o.copyCurHas = make([]uint64, w)
+	}
+	curHas := regset(o.copyCurHas[:w])
+	if cap(o.copySrcCnt) < n {
+		o.copySrcCnt = make([]int32, n)
+	}
+	srcCnt := o.copySrcCnt[:n]
+
+	killCopy := func(reg int, active *int) {
+		if *active == 0 {
+			return
+		}
+		if curHas.has(reg) {
+			s := cur[reg]
+			curHas.del(reg)
+			srcCnt[s]--
+			*active--
+			if *active == 0 {
+				return
+			}
+		}
+		if srcCnt[reg] == 0 {
+			return
+		}
+		w32 := int32(reg)
+		for wi := 0; wi < w; wi++ {
+			for m := curHas[wi]; m != 0; m &= m - 1 {
+				r := wi*64 + bits.TrailingZeros64(m)
+				if cur[r] == w32 {
+					curHas[wi] &^= m & -m
+					*active--
+					srcCnt[reg]--
+					if srcCnt[reg] == 0 {
+						return
+					}
 				}
 			}
-		})
+		}
+	}
+
+	stepCopy := func(in *Instr, active *int) {
+		if *active > 0 {
+			info := &opInfos[in.Op]
+			if info.unknown {
+				clear(curHas)
+				clear(srcCnt)
+				*active = 0
+			} else {
+				if r := kill(in); r >= 0 {
+					killCopy(r, active)
+				}
+				if info.maydef >= 0 {
+					killCopy(int(in.Args[info.maydef]), active)
+				}
+				if info.inout >= 0 {
+					killCopy(int(in.Args[info.inout]), active)
+				}
+				if info.blockWrites && !o.p.notMut(in) {
+					if st, cnt := o.blockRange(in); cnt > 0 {
+						for r := st; r < st+cnt; r++ {
+							killCopy(r, active)
+							if *active == 0 {
+								break
+							}
+						}
+					}
+				}
+			}
+		}
 		// MOV of a reference moves it (its owner changes, nothing
 		// retained): not a copy.
 		if (in.Op == opMOV && f.Kinds[in.Args[0]] != bc.KRef || in.Op == opMOVR) && in.Args[0] != in.Args[1] {
 			s := in.Args[1]
-			if t, ok := c[s]; ok {
-				s = t
+			if curHas.has(int(s)) {
+				s = cur[s]
 			}
-			if s != in.Args[0] {
-				c[in.Args[0]] = s
+			d := in.Args[0]
+			if s != d {
+				if curHas.has(int(d)) {
+					srcCnt[cur[d]]--
+				} else {
+					curHas.add(int(d))
+					*active++
+				}
+				cur[d] = s
+				srcCnt[s]++
 			}
 		}
 	}
-	in := runFlow(o, fl)
-	for b := range o.blocks {
-		replay(o, fl, in, b, func(i int, c copies) {
-			if len(c) == 0 {
-				return
+
+	rewriteCopy := func(ins *Instr, active int) {
+		if active == 0 {
+			return
+		}
+		if ins.Op == opMOV && f.Kinds[ins.Args[0]] == bc.KRef {
+			return // a move's source is the owner it moves from
+		}
+		info := &opInfos[ins.Op]
+		for k := uint8(0); k < info.nuses; k++ {
+			j := info.uses[k]
+			r := ins.Args[j]
+			if r != bc.None && curHas.has(int(r)) {
+				ins.Args[j] = cur[r]
+				o.changed = true
 			}
-			ins := &f.Code[i]
-			if ins.Op == opMOV && f.Kinds[ins.Args[0]] == bc.KRef {
-				return // a move's source is the owner it moves from
+		}
+		if (ins.Op == opCALL || ins.Op == opCALLI) && ins.Args[3] == 1 && o.p.notMut(ins) {
+			if r := ins.Args[2]; curHas.has(int(r)) {
+				ins.Args[2] = cur[r]
+				o.changed = true
 			}
-			for _, j := range opInfos[ins.Op].uses {
-				r := ins.Args[j]
-				if r == bc.None {
+		}
+	}
+
+	if nb == 1 {
+		clear(curHas)
+		clear(srcCnt)
+		active := 0
+		for i := range code {
+			ins := &code[i]
+			rewriteCopy(ins, active)
+			stepCopy(ins, &active)
+		}
+		return
+	}
+
+	need := nb * n
+	if cap(o.copySlab) < need {
+		o.copySlab = make([]int32, need)
+	}
+	slab := o.copySlab[:need]
+	needH := nb * w
+	if cap(o.copyHasSlab) < needH {
+		o.copyHasSlab = make([]uint64, needH)
+	}
+	hSlab := o.copyHasSlab[:needH]
+	clear(hSlab[:w])
+
+	if cap(o.flowHave) < nb {
+		o.flowHave = make([]bool, nb)
+	}
+	have := o.flowHave[:nb]
+	clear(have)
+	have[0] = true
+	if cap(o.flowQueued) < nb {
+		o.flowQueued = make([]bool, nb)
+	}
+	queued := o.flowQueued[:nb]
+	clear(queued)
+	queued[0] = true
+	work := append(o.flowWork[:0], 0)
+	head := 0
+
+	push := func(b int) {
+		dst := slab[b*n : (b+1)*n]
+		dh := regset(hSlab[b*w : (b+1)*w])
+		if !have[b] {
+			copy(dh, curHas)
+			for wi := 0; wi < w; wi++ {
+				for m := curHas[wi]; m != 0; m &= m - 1 {
+					r := wi*64 + bits.TrailingZeros64(m)
+					dst[r] = cur[r]
+				}
+			}
+			have[b] = true
+		} else {
+			changed := false
+			for wi := 0; wi < w; wi++ {
+				dm := dh[wi]
+				if dm == 0 {
 					continue
 				}
-				if s, ok := c[r]; ok {
-					ins.Args[j] = s
-					o.changed = true
+				both := dm & curHas[wi]
+				if both != dm {
+					dh[wi] = both
+					changed = true
+				}
+				for m := both; m != 0; m &= m - 1 {
+					r := wi*64 + bits.TrailingZeros64(m)
+					if dst[r] != cur[r] {
+						dh[wi] &^= m & -m
+						changed = true
+					}
 				}
 			}
-			if (ins.Op == opCALL || ins.Op == opCALLI) && ins.Args[3] == 1 && o.p.notMut(ins) {
-				if s, ok := c[ins.Args[2]]; ok {
-					ins.Args[2] = s
-					o.changed = true
-				}
+			if !changed {
+				return
 			}
-		})
+		}
+		if !queued[b] {
+			queued[b] = true
+			work = append(work, b)
+		}
+	}
+
+	loadBlock := func(b int) int {
+		clear(srcCnt)
+		if !have[b] {
+			clear(curHas)
+			return 0
+		}
+		src := slab[b*n : (b+1)*n]
+		sh := regset(hSlab[b*w : (b+1)*w])
+		copy(curHas, sh)
+		active := 0
+		for wi := 0; wi < w; wi++ {
+			for m := sh[wi]; m != 0; m &= m - 1 {
+				r := wi*64 + bits.TrailingZeros64(m)
+				s := src[r]
+				cur[r] = s
+				srcCnt[s]++
+				active++
+			}
+		}
+		return active
+	}
+
+	for head < len(work) {
+		b := work[head]
+		head++
+		queued[b] = false
+		active := loadBlock(b)
+		bl := &o.blocks[b]
+		for i := bl.start; i < bl.end; i++ {
+			if h := o.handlerOf[i]; h >= 0 && h < len(code) && opInfos[code[i].Op].throws {
+				push(o.blockOf[h])
+			}
+			stepCopy(&code[i], &active)
+		}
+		for _, sb := range bl.succ() {
+			push(sb)
+		}
+	}
+	o.flowWork = work[:0]
+
+	for b := range o.blocks {
+		active := loadBlock(b)
+		bl := &o.blocks[b]
+		for i := bl.start; i < bl.end; i++ {
+			ins := &code[i]
+			rewriteCopy(ins, active)
+			stepCopy(ins, &active)
+		}
 	}
 }
 
@@ -493,83 +792,207 @@ type konst struct {
 // immediate (ADDIS and the jumps that compare with one, selectOps).
 func (o *optimizer) constants() {
 	f := o.f
-	type consts map[int32]konst
-	fl := flow[consts]{
-		entry: func() consts { return consts{} },
-		clone: func(c consts) consts {
-			d := make(consts, len(c))
-			for k, v := range c {
-				d[k] = v
-			}
-			return d
-		},
-		meet: func(into *consts, from consts, _ bool) bool {
-			changed := false
-			for k, v := range *into {
-				if w, ok := from[k]; !ok || w != v && !(math.IsNaN(w.f) && math.IsNaN(v.f)) {
-					delete(*into, k)
-					changed = true
-				}
-			}
-			return changed
-		},
+	n := o.n
+	nb := len(o.blocks)
+	w := (n + 63) / 64
+	code := f.Code
+
+	if cap(o.constCurVal) < n {
+		o.constCurVal = make([]konst, n)
 	}
-	fl.step = func(i int, c consts) {
-		in := &f.Code[i]
-		v, ok := o.eval(in, c)
-		o.writes(in, func(w int) { delete(c, int32(w)) })
+	curVal := o.constCurVal[:n]
+	if cap(o.constCurHas) < w {
+		o.constCurHas = make([]uint64, w)
+	}
+	curHas := regset(o.constCurHas[:w])
+
+	if cap(o.konsts) < len(code) {
+		o.konsts = make([][2]*konst, len(code))
+	}
+	o.konsts = o.konsts[:len(code)]
+	clear(o.konsts)
+	if cap(o.kslab) < 64 {
+		o.kslab = make([]konst, 0, 64)
+	}
+	o.kslab = o.kslab[:0]
+
+	stepConst := func(in *Instr, vals []konst, has regset) {
+		v, ok := o.eval(in, vals, has)
+		o.delWrites(in, has)
 		if ok {
-			c[in.Args[0]] = v
+			r := int(in.Args[0])
+			vals[r] = v
+			has.add(r)
 		}
 	}
-	in := runFlow(o, fl)
-	o.konsts = make([][2]*konst, len(f.Code))
-	kslab := make([]konst, 0, 64)
-	for b := range o.blocks {
-		replay(o, fl, in, b, func(i int, c consts) {
-			ins := &f.Code[i]
-			name := bc.Ops[ins.Op].Name
-			get := func(j int) (konst, bool) {
-				r := ins.Args[j]
-				if r == bc.None || f.Kinds[r] == bc.KRef {
-					return konst{}, false
-				}
-				v, ok := c[r]
-				return v, ok
+
+	visitAndStep := func(i int, vals []konst, has regset) {
+		ins := &code[i]
+		if taken, known := o.decided(ins, vals, has); known {
+			if taken {
+				l := ins.Args[opInfos[ins.Op].jump]
+				*ins = Instr{Op: opJMP, Args: [5]int32{l}, Line: ins.Line}
+				o.changed = true
+				o.cfgDirty = true
+			} else {
+				o.nop(i)
 			}
-			// A branch decided.
-			if taken, known := o.decided(ins, get); known {
-				if taken {
-					l := ins.Args[opInfos[ins.Op].jump]
-					*ins = Instr{Op: opJMP, Args: [5]int32{l}, Line: ins.Line}
-					o.changed = true
-				} else {
-					o.nop(i)
-				}
-				return
-			}
-			// A value computed from known ones.
-			if v, ok := o.eval(ins, c); ok && ins.Op != opKSMALL && ins.Op != opKINT && ins.Op != opKFLOAT {
-				d := ins.Args[0]
+			// JMP and NOP write nothing and eval false.
+			return
+		}
+		if v, ok := o.eval(ins, vals, has); ok {
+			d := ins.Args[0]
+			if ins.Op != opKSMALL && ins.Op != opKINT && ins.Op != opKFLOAT {
 				*ins = o.load(d, v, ins.Line)
 				o.changed = true
-				return
 			}
-			switch name {
-			case "ADDI", "SUBI", "MULI", "DIVI", "MODI", "WADDI", "WSUBI", "EQI", "NEI", "LTI", "LEI":
-				var k [2]*konst
-				for j := 1; j <= 2; j++ {
-					if v, ok := get(j); ok {
-						if len(kslab) == cap(kslab) {
-							kslab = make([]konst, 0, 2*cap(kslab))
-						}
-						kslab = append(kslab, v)
-						k[j-1] = &kslab[len(kslab)-1]
+			o.delWrites(ins, has)
+			vals[d] = v
+			has.add(int(d))
+			return
+		}
+		if selectKonst[ins.Op] {
+			var k [2]*konst
+			for j := 1; j <= 2; j++ {
+				r := ins.Args[j]
+				if r != bc.None && f.Kinds[r] != bc.KRef && has.has(int(r)) {
+					if len(o.kslab) == cap(o.kslab) {
+						o.kslab = make([]konst, 0, 2*cap(o.kslab))
+					}
+					o.kslab = append(o.kslab, vals[r])
+					k[j-1] = &o.kslab[len(o.kslab)-1]
+				}
+			}
+			o.konsts[i] = k
+		}
+		o.delWrites(ins, has)
+	}
+
+	if nb == 1 {
+		clear(curHas)
+		for i := range code {
+			visitAndStep(i, curVal, curHas)
+		}
+		return
+	}
+
+	needV := nb * n
+	if cap(o.constValSlab) < needV {
+		o.constValSlab = make([]konst, needV)
+	}
+	vSlab := o.constValSlab[:needV]
+	needH := nb * w
+	if cap(o.constHasSlab) < needH {
+		o.constHasSlab = make([]uint64, needH)
+	}
+	hSlab := o.constHasSlab[:needH]
+	clear(hSlab[:w])
+
+	if cap(o.flowHave) < nb {
+		o.flowHave = make([]bool, nb)
+	}
+	have := o.flowHave[:nb]
+	clear(have)
+	have[0] = true
+	if cap(o.flowQueued) < nb {
+		o.flowQueued = make([]bool, nb)
+	}
+	queued := o.flowQueued[:nb]
+	clear(queued)
+	queued[0] = true
+	work := append(o.flowWork[:0], 0)
+	head := 0
+
+	push := func(b int) {
+		dv := vSlab[b*n : (b+1)*n]
+		dh := regset(hSlab[b*w : (b+1)*w])
+		if !have[b] {
+			copy(dh, curHas)
+			// Only copy values for bits that are set.
+			for wi := 0; wi < w; wi++ {
+				for m := curHas[wi]; m != 0; m &= m - 1 {
+					r := wi*64 + bits.TrailingZeros64(m)
+					dv[r] = curVal[r]
+				}
+			}
+			have[b] = true
+		} else {
+			changed := false
+			for wi := 0; wi < w; wi++ {
+				dm := dh[wi]
+				if dm == 0 {
+					continue
+				}
+				// Drop anything not in curHas first.
+				both := dm & curHas[wi]
+				if both != dm {
+					dh[wi] = both
+					changed = true
+				}
+				for m := both; m != 0; m &= m - 1 {
+					bit := m & -m
+					r := wi*64 + bits.TrailingZeros64(m)
+					v, cv := dv[r], curVal[r]
+					if cv != v && !(math.IsNaN(cv.f) && math.IsNaN(v.f)) {
+						dh[wi] &^= bit
+						changed = true
 					}
 				}
-				o.konsts[i] = k
 			}
-		})
+			if !changed {
+				return
+			}
+		}
+		if !queued[b] {
+			queued[b] = true
+			work = append(work, b)
+		}
+	}
+
+	for head < len(work) {
+		b := work[head]
+		head++
+		queued[b] = false
+		sv := vSlab[b*n : (b+1)*n]
+		sh := regset(hSlab[b*w : (b+1)*w])
+		copy(curHas, sh)
+		for wi := 0; wi < w; wi++ {
+			for m := sh[wi]; m != 0; m &= m - 1 {
+				r := wi*64 + bits.TrailingZeros64(m)
+				curVal[r] = sv[r]
+			}
+		}
+		bl := &o.blocks[b]
+		for i := bl.start; i < bl.end; i++ {
+			if h := o.handlerOf[i]; h >= 0 && h < len(code) && opInfos[code[i].Op].throws {
+				push(o.blockOf[h])
+			}
+			stepConst(&code[i], curVal, curHas)
+		}
+		for _, sb := range bl.succ() {
+			push(sb)
+		}
+	}
+	o.flowWork = work[:0]
+
+	for b := range o.blocks {
+		if !have[b] {
+			clear(curHas)
+		} else {
+			sv := vSlab[b*n : (b+1)*n]
+			sh := regset(hSlab[b*w : (b+1)*w])
+			copy(curHas, sh)
+			for wi := 0; wi < w; wi++ {
+				for m := sh[wi]; m != 0; m &= m - 1 {
+					r := wi*64 + bits.TrailingZeros64(m)
+					curVal[r] = sv[r]
+				}
+			}
+		}
+		bl := &o.blocks[b]
+		for i := bl.start; i < bl.end; i++ {
+			visitAndStep(i, curVal, curHas)
+		}
 	}
 }
 
@@ -585,17 +1008,24 @@ func (o *optimizer) load(d int32, v konst, line int32) Instr {
 }
 
 func (o *optimizer) intConst(v int64) int {
-	m := o.p.Mod
-	if o.p.ints == nil {
-		o.p.ints = map[int64]int{}
-		for i, x := range m.Ints {
-			if _, ok := o.p.ints[x]; !ok {
-				o.p.ints[x] = i
-			}
-		}
-	}
 	if i, ok := o.p.ints[v]; ok {
 		return i
+	}
+	if o.parallel {
+		for j, x := range o.localInts {
+			if x == v {
+				return -(j + 1)
+			}
+		}
+		o.localInts = append(o.localInts, v)
+		return -len(o.localInts)
+	}
+	m := o.p.Mod
+	if o.p.ints == nil {
+		o.p.initConstMaps()
+		if i, ok := o.p.ints[v]; ok {
+			return i
+		}
 	}
 	m.Ints = append(m.Ints, v)
 	o.p.ints[v] = len(m.Ints) - 1
@@ -603,18 +1033,25 @@ func (o *optimizer) intConst(v int64) int {
 }
 
 func (o *optimizer) floatConst(v float64) int {
-	m := o.p.Mod
 	b := math.Float64bits(v)
-	if o.p.floats == nil {
-		o.p.floats = map[uint64]int{}
-		for i, x := range m.Floats {
-			if _, ok := o.p.floats[math.Float64bits(x)]; !ok {
-				o.p.floats[math.Float64bits(x)] = i
-			}
-		}
-	}
 	if i, ok := o.p.floats[b]; ok {
 		return i
+	}
+	if o.parallel {
+		for j, x := range o.localFloats {
+			if math.Float64bits(x) == b {
+				return -(j + 1)
+			}
+		}
+		o.localFloats = append(o.localFloats, v)
+		return -len(o.localFloats)
+	}
+	m := o.p.Mod
+	if o.p.floats == nil {
+		o.p.initConstMaps()
+		if i, ok := o.p.floats[b]; ok {
+			return i
+		}
 	}
 	m.Floats = append(m.Floats, v)
 	o.p.floats[b] = len(m.Floats) - 1
@@ -624,151 +1061,220 @@ func (o *optimizer) floatConst(v float64) int {
 // eval is the value in computes into its register (Args[0]), when its
 // operands are known and it doesn't throw: what the VM's code for it
 // computes, bit for bit.
-func (o *optimizer) eval(in *Instr, c map[int32]konst) (konst, bool) {
-	f := o.f
-	name := bc.Ops[in.Op].Name
+func (o *optimizer) eval(in *Instr, vals []konst, has regset) (konst, bool) {
 	a := in.Args
-	get := func(j int) (konst, bool) {
-		r := a[j]
-		if r == bc.None || int(r) >= o.n || f.Kinds[r] == bc.KRef {
-			return konst{}, false
-		}
-		v, ok := c[r]
-		return v, ok
-	}
-	if opInfos[in.Op].def != 0 || a[0] == bc.None || f.Kinds[a[0]] == bc.KRef {
+	if opInfos[in.Op].def != 0 || a[0] == bc.None || o.f.Kinds[a[0]] == bc.KRef {
 		return konst{}, false
 	}
-	b2 := func() (x, y konst, ok bool) {
-		x, ok1 := get(1)
-		y, ok2 := get(2)
-		return x, y, ok1 && ok2
-	}
-	bv := func(b bool) konst {
-		if b {
-			return konst{i: 1}
+	f := o.f
+	get1 := func() (konst, bool) {
+		r := a[1]
+		if r == bc.None || int(r) >= o.n || f.Kinds[r] == bc.KRef || !has.has(int(r)) {
+			return konst{}, false
 		}
-		return konst{}
+		return vals[r], true
 	}
-	switch name {
-	case "KSMALL":
+	get2 := func() (konst, konst, bool) {
+		r1, r2 := a[1], a[2]
+		if r1 == bc.None || r2 == bc.None || int(r1) >= o.n || int(r2) >= o.n ||
+			f.Kinds[r1] == bc.KRef || f.Kinds[r2] == bc.KRef ||
+			!has.has(int(r1)) || !has.has(int(r2)) {
+			return konst{}, konst{}, false
+		}
+		return vals[r1], vals[r2], true
+	}
+	switch in.Op {
+	case opKSMALL:
 		return konst{i: int64(int16(a[1]))}, true
-	case "KINT":
+	case opKINT:
+		if a[1] < 0 {
+			return konst{i: o.localInts[-a[1]-1]}, true
+		}
 		return konst{i: o.p.Mod.Ints[a[1]]}, true
-	case "KFLOAT":
+	case opKFLOAT:
+		if a[1] < 0 {
+			return konst{f: o.localFloats[-a[1]-1]}, true
+		}
 		return konst{f: o.p.Mod.Floats[a[1]]}, true
-	case "MOV":
-		return get(1)
-	case "ADDI", "SUBI", "MULI":
-		x, y, ok := b2()
+	case opMOV:
+		return get1()
+	case opADDI:
+		x, y, ok := get2()
 		if !ok {
 			return konst{}, false
 		}
-		var r int64
-		var of bool
-		switch name {
-		case "ADDI":
-			r = x.i + y.i
-			of = (x.i >= 0) == (y.i >= 0) && (r >= 0) != (x.i >= 0)
-		case "SUBI":
-			r = x.i - y.i
-			of = (x.i >= 0) != (y.i >= 0) && (r >= 0) != (x.i >= 0)
-		case "MULI":
-			r = x.i * y.i
-			of = x.i != 0 && (r/x.i != y.i || x.i == -1 && y.i == math.MinInt64 || y.i == -1 && x.i == math.MinInt64)
-		}
+		r := x.i + y.i
+		of := (x.i >= 0) == (y.i >= 0) && (r >= 0) != (x.i >= 0)
 		return konst{i: r}, !of
-	case "DIVI", "MODI":
-		x, y, ok := b2()
-		if !ok || y.i == 0 || y.i == -1 && x.i == math.MinInt64 && name == "DIVI" {
+	case opSUBI:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		r := x.i - y.i
+		of := (x.i >= 0) != (y.i >= 0) && (r >= 0) != (x.i >= 0)
+		return konst{i: r}, !of
+	case opMULI:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		r := x.i * y.i
+		of := x.i != 0 && (r/x.i != y.i || x.i == -1 && y.i == math.MinInt64 || y.i == -1 && x.i == math.MinInt64)
+		return konst{i: r}, !of
+	case opDIVI, opMODI:
+		x, y, ok := get2()
+		if !ok || y.i == 0 || y.i == -1 && x.i == math.MinInt64 && in.Op == opDIVI {
 			return konst{}, false
 		}
 		if y.i == -1 {
-			if name == "MODI" {
+			if in.Op == opMODI {
 				return konst{}, true
 			}
 			return konst{i: -x.i}, true
 		}
-		if name == "DIVI" {
+		if in.Op == opDIVI {
 			return konst{i: x.i / y.i}, true
 		}
 		return konst{i: x.i % y.i}, true
-	case "NEGI":
-		x, ok := get(1)
+	case opNEGI:
+		x, ok := get1()
 		return konst{i: -x.i}, ok && x.i != math.MinInt64
-	case "WADDI", "WSUBI", "WMULI", "BAND", "BOR", "BXOR", "EQI", "NEI", "LTI", "LEI":
-		x, y, ok := b2()
+	case opWADDI:
+		x, y, ok := get2()
+		return konst{i: x.i + y.i}, ok
+	case opWSUBI:
+		x, y, ok := get2()
+		return konst{i: x.i - y.i}, ok
+	case opWMULI:
+		x, y, ok := get2()
+		return konst{i: x.i * y.i}, ok
+	case opBAND:
+		x, y, ok := get2()
+		return konst{i: x.i & y.i}, ok
+	case opBOR:
+		x, y, ok := get2()
+		return konst{i: x.i | y.i}, ok
+	case opBXOR:
+		x, y, ok := get2()
+		return konst{i: x.i ^ y.i}, ok
+	case opEQI:
+		x, y, ok := get2()
 		if !ok {
 			return konst{}, false
 		}
-		switch name {
-		case "WADDI":
-			return konst{i: x.i + y.i}, true
-		case "WSUBI":
-			return konst{i: x.i - y.i}, true
-		case "WMULI":
-			return konst{i: x.i * y.i}, true
-		case "BAND":
-			return konst{i: x.i & y.i}, true
-		case "BOR":
-			return konst{i: x.i | y.i}, true
-		case "BXOR":
-			return konst{i: x.i ^ y.i}, true
-		case "EQI":
-			return bv(x.i == y.i), true
-		case "NEI":
-			return bv(x.i != y.i), true
-		case "LTI":
-			return bv(x.i < y.i), true
-		default:
-			return bv(x.i <= y.i), true
+		if x.i == y.i {
+			return konst{i: 1}, true
 		}
-	case "ADDIK":
-		x, ok := get(1)
+		return konst{}, true
+	case opNEI:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		if x.i != y.i {
+			return konst{i: 1}, true
+		}
+		return konst{}, true
+	case opLTI:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		if x.i < y.i {
+			return konst{i: 1}, true
+		}
+		return konst{}, true
+	case opLEI:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		if x.i <= y.i {
+			return konst{i: 1}, true
+		}
+		return konst{}, true
+	case opADDIK:
+		x, ok := get1()
 		return konst{i: x.i + int64(int16(a[2]))}, ok
-	case "ADDIS", "SUBIS", "MULIS":
-		x, ok := get(1)
+	case opADDIS:
+		x, ok := get1()
 		if !ok {
 			return konst{}, false
 		}
 		k := int64(int16(a[2]))
-		switch name {
-		case "ADDIS":
-			r := x.i + k
-			return konst{i: r}, !((x.i >= 0) == (k >= 0) && (r >= 0) != (x.i >= 0))
-		case "SUBIS":
-			r := x.i - k
-			return konst{i: r}, !((x.i >= 0) != (k >= 0) && (r >= 0) != (x.i >= 0))
-		default:
-			r := x.i * k
-			return konst{i: r}, x.i == 0 || r/x.i == k && !(k == -1 && x.i == math.MinInt64)
+		r := x.i + k
+		return konst{i: r}, !((x.i >= 0) == (k >= 0) && (r >= 0) != (x.i >= 0))
+	case opSUBIS:
+		x, ok := get1()
+		if !ok {
+			return konst{}, false
 		}
-	case "DIVIK", "MODIK":
-		x, ok := get(1)
-		k := o.p.Mod.Ints[a[2]]
-		if name == "DIVIK" {
-			return konst{i: x.i / k}, ok
-		}
-		return konst{i: x.i % k}, ok
-	case "DIVIS", "MODIS":
-		x, ok := get(1)
 		k := int64(int16(a[2]))
-		if name == "DIVIS" {
-			return konst{i: x.i / k}, ok
+		r := x.i - k
+		return konst{i: r}, !((x.i >= 0) != (k >= 0) && (r >= 0) != (x.i >= 0))
+	case opMULIS:
+		x, ok := get1()
+		if !ok {
+			return konst{}, false
 		}
-		return konst{i: x.i % k}, ok
-	case "BNOT":
-		x, ok := get(1)
+		k := int64(int16(a[2]))
+		r := x.i * k
+		return konst{i: r}, x.i == 0 || r/x.i == k && !(k == -1 && x.i == math.MinInt64)
+	case opDIVIK:
+		x, ok := get1()
+		if !ok {
+			return konst{}, false
+		}
+		var k int64
+		if a[2] < 0 {
+			k = o.localInts[-a[2]-1]
+		} else {
+			k = o.p.Mod.Ints[a[2]]
+		}
+		return konst{i: x.i / k}, true
+	case opMODIK:
+		x, ok := get1()
+		if !ok {
+			return konst{}, false
+		}
+		var k int64
+		if a[2] < 0 {
+			k = o.localInts[-a[2]-1]
+		} else {
+			k = o.p.Mod.Ints[a[2]]
+		}
+		return konst{i: x.i % k}, true
+	case opDIVIS:
+		x, ok := get1()
+		if !ok {
+			return konst{}, false
+		}
+		return konst{i: x.i / int64(int16(a[2]))}, true
+	case opMODIS:
+		x, ok := get1()
+		if !ok {
+			return konst{}, false
+		}
+		return konst{i: x.i % int64(int16(a[2]))}, true
+	case opBNOT:
+		x, ok := get1()
 		return konst{i: ^x.i}, ok
-	case "NOT":
-		x, ok := get(1)
-		return bv(x.i == 0), ok
-	case "SHL", "SHR":
-		x, y, ok := b2()
+	case opNOT:
+		x, ok := get1()
+		if !ok {
+			return konst{}, false
+		}
+		if x.i == 0 {
+			return konst{i: 1}, true
+		}
+		return konst{}, true
+	case opSHL, opSHR:
+		x, y, ok := get2()
 		if !ok || y.i < 0 {
 			return konst{}, false
 		}
-		if name == "SHR" {
+		if in.Op == opSHR {
 			if y.i >= 64 {
 				if x.i < 0 {
 					return konst{i: -1}, true
@@ -781,60 +1287,83 @@ func (o *optimizer) eval(in *Instr, c map[int32]konst) (konst, bool) {
 			return konst{}, true
 		}
 		return konst{i: int64(uint64(x.i) << uint(y.i))}, true
-	case "ADDF", "SUBF", "MULF", "DIVF", "EQF", "NEF", "LTF", "LEF":
-		x, y, ok := b2()
+	case opADDF:
+		x, y, ok := get2()
+		return konst{f: x.f + y.f}, ok
+	case opSUBF:
+		x, y, ok := get2()
+		return konst{f: x.f - y.f}, ok
+	case opMULF:
+		x, y, ok := get2()
+		return konst{f: x.f * y.f}, ok
+	case opDIVF:
+		x, y, ok := get2()
+		return konst{f: x.f / y.f}, ok
+	case opEQF:
+		x, y, ok := get2()
 		if !ok {
 			return konst{}, false
 		}
-		switch name {
-		case "ADDF":
-			return konst{f: x.f + y.f}, true
-		case "SUBF":
-			return konst{f: x.f - y.f}, true
-		case "MULF":
-			return konst{f: x.f * y.f}, true
-		case "DIVF":
-			return konst{f: x.f / y.f}, true
-		case "EQF":
-			return bv(x.f == y.f), true
-		case "NEF":
-			return bv(x.f != y.f), true
-		case "LTF":
-			return bv(x.f < y.f), true
-		default:
-			return bv(x.f <= y.f), true
+		if x.f == y.f {
+			return konst{i: 1}, true
 		}
-	case "NEGF":
-		x, ok := get(1)
+		return konst{}, true
+	case opNEF:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		if x.f != y.f {
+			return konst{i: 1}, true
+		}
+		return konst{}, true
+	case opLTF:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		if x.f < y.f {
+			return konst{i: 1}, true
+		}
+		return konst{}, true
+	case opLEF:
+		x, y, ok := get2()
+		if !ok {
+			return konst{}, false
+		}
+		if x.f <= y.f {
+			return konst{i: 1}, true
+		}
+		return konst{}, true
+	case opNEGF:
+		x, ok := get1()
 		return konst{f: -x.f}, ok
-	case "I2F":
-		x, ok := get(1)
+	case opI2F:
+		x, ok := get1()
 		return konst{f: float64(x.i)}, ok
-	case "ADDN", "SUBN", "MULN", "DIVN", "MODN", "POWN", "POWI", "SHLN", "SHRN", "LTU", "LEU":
-		// The sized integers': folded only when they don't throw (an
-		// overflow at the type's width throws as it runs).
-		x, y, ok := b2()
+	case opADDN, opSUBN, opMULN, opDIVN, opMODN, opPOWN, opPOWI, opSHLN, opSHRN, opLTU, opLEU:
+		x, y, ok := get2()
 		if !ok {
 			return konst{}, false
 		}
 		t := int(a[3])
-		if name == "POWI" {
+		if in.Op == opPOWI {
 			t = 0x33
 		}
-		r, ok := sizedEval(name, x.i, y.i, t)
+		r, ok := sizedEval(in.Op, x.i, y.i, t)
 		return konst{i: r}, ok
-	case "NEGN", "WRAP", "CONVN", "CLAMPN":
-		x, ok := get(1)
+	case opNEGN, opWRAP, opCONVN, opCLAMPN:
+		x, ok := get1()
 		if !ok {
 			return konst{}, false
 		}
-		r, ok := sizedEval(name, x.i, 0, int(a[2]))
+		r, ok := sizedEval(in.Op, x.i, 0, int(a[2]))
 		return konst{i: r}, ok
-	case "U2F":
-		x, ok := get(1)
+	case opU2F:
+		x, ok := get1()
 		return konst{f: float64(uint64(x.i))}, ok
-	case "F2I":
-		x, ok := get(1)
+	case opF2I:
+		x, ok := get1()
 		if !ok {
 			return konst{}, false
 		}
@@ -854,46 +1383,47 @@ func (o *optimizer) eval(in *Instr, c map[int32]konst) (konst, bool) {
 
 // decided reports whether a conditional jump's operands are known, and
 // then whether it's taken.
-func (o *optimizer) decided(in *Instr, get func(j int) (konst, bool)) (taken, known bool) {
-	name := bc.Ops[in.Op].Name
-	k := int64(int16(in.Args[1]))
-	switch name {
-	case "JT", "JF":
-		x, ok := get(0)
-		return (x.i != 0) == (name == "JT"), ok
-	case "JLTI", "JLEI", "JEQI", "JNEI":
-		x, ok1 := get(0)
-		y, ok2 := get(1)
-		if !ok1 || !ok2 {
+func (o *optimizer) decided(in *Instr, vals []konst, has regset) (taken, known bool) {
+	if !isCondJump[in.Op] {
+		return false, false
+	}
+	r0 := in.Args[0]
+	if r0 == bc.None || o.f.Kinds[r0] == bc.KRef || !has.has(int(r0)) {
+		return false, false
+	}
+	x := vals[r0].i
+	switch in.Op {
+	case opJT:
+		return x != 0, true
+	case opJF:
+		return x == 0, true
+	case opJLTI, opJLEI, opJEQI, opJNEI:
+		r1 := in.Args[1]
+		if r1 == bc.None || o.f.Kinds[r1] == bc.KRef || !has.has(int(r1)) {
 			return false, false
 		}
-		switch name {
-		case "JLTI":
-			return x.i < y.i, true
-		case "JLEI":
-			return x.i <= y.i, true
-		case "JEQI":
-			return x.i == y.i, true
+		y := vals[r1].i
+		switch in.Op {
+		case opJLTI:
+			return x < y, true
+		case opJLEI:
+			return x <= y, true
+		case opJEQI:
+			return x == y, true
 		}
-		return x.i != y.i, true
-	case "JLTIS", "JLEIS", "JGTIS", "JGEIS", "JEQIS", "JNEIS":
-		x, ok := get(0)
-		if !ok {
-			return false, false
-		}
-		switch name {
-		case "JLTIS":
-			return x.i < k, true
-		case "JLEIS":
-			return x.i <= k, true
-		case "JGTIS":
-			return x.i > k, true
-		case "JGEIS":
-			return x.i >= k, true
-		case "JEQIS":
-			return x.i == k, true
-		}
-		return x.i != k, true
+		return x != y, true
+	case opJLTIS:
+		return x < int64(int16(in.Args[1])), true
+	case opJLEIS:
+		return x <= int64(int16(in.Args[1])), true
+	case opJGTIS:
+		return x > int64(int16(in.Args[1])), true
+	case opJGEIS:
+		return x >= int64(int16(in.Args[1])), true
+	case opJEQIS:
+		return x == int64(int16(in.Args[1])), true
+	case opJNEIS:
+		return x != int64(int16(in.Args[1])), true
 	}
 	return false, false
 }
@@ -905,31 +1435,58 @@ func fits16(v int64) bool { return v >= math.MinInt16 && v <= math.MaxInt16 }
 
 // fusedJump is the jump a comparison cmp of x and y (kx, ky: their
 // values when known) and the jump on its result jt (JT, or JF) come to.
-func fusedJump(cmp string, jt bool, x, y int32, kx, ky *konst) (string, int32, int32, bool) {
+func fusedJump(cmp bc.Op, jt bool, x, y int32, kx, ky *konst) (bc.Op, int32, int32, bool) {
 	// The comparison the jump is taken on: x op y.
 	opn := cmp
 	if !jt {
 		switch cmp {
-		case "LTI": // !(x < y): y <= x
-			opn, x, y, kx, ky = "LEI", y, x, ky, kx
-		case "LEI":
-			opn, x, y, kx, ky = "LTI", y, x, ky, kx
-		case "EQI":
-			opn = "NEI"
-		case "NEI":
-			opn = "EQI"
+		case opLTI: // !(x < y): y <= x
+			opn, x, y, kx, ky = opLEI, y, x, ky, kx
+		case opLEI:
+			opn, x, y, kx, ky = opLTI, y, x, ky, kx
+		case opEQI:
+			opn = opNEI
+		case opNEI:
+			opn = opEQI
 		}
 	}
-	reg := map[string]string{"LTI": "JLTI", "LEI": "JLEI", "EQI": "JEQI", "NEI": "JNEI"}[opn]
-	imm := func(v int64) int32 { return int32(uint16(int16(v))) }
 	if ky != nil && fits16(ky.i) {
-		return map[string]string{"LTI": "JLTIS", "LEI": "JLEIS", "EQI": "JEQIS", "NEI": "JNEIS"}[opn], x, imm(ky.i), true
+		imm := int32(uint16(int16(ky.i)))
+		switch opn {
+		case opLTI:
+			return opJLTIS, x, imm, true
+		case opLEI:
+			return opJLEIS, x, imm, true
+		case opEQI:
+			return opJEQIS, x, imm, true
+		default:
+			return opJNEIS, x, imm, true
+		}
 	}
 	if kx != nil && fits16(kx.i) {
+		imm := int32(uint16(int16(kx.i)))
 		// k op y: y op' k.
-		return map[string]string{"LTI": "JGTIS", "LEI": "JGEIS", "EQI": "JEQIS", "NEI": "JNEIS"}[opn], y, imm(kx.i), true
+		switch opn {
+		case opLTI:
+			return opJGTIS, y, imm, true
+		case opLEI:
+			return opJGEIS, y, imm, true
+		case opEQI:
+			return opJEQIS, y, imm, true
+		default:
+			return opJNEIS, y, imm, true
+		}
 	}
-	return reg, x, y, false
+	switch opn {
+	case opLTI:
+		return opJLTI, x, y, false
+	case opLEI:
+		return opJLEI, x, y, false
+	case opEQI:
+		return opJEQI, x, y, false
+	default:
+		return opJNEI, x, y, false
+	}
 }
 
 // selectOps gives an int operation with a known operand that fits in 16
@@ -941,113 +1498,160 @@ func (o *optimizer) selectOps() {
 	if len(o.konsts) != len(code) {
 		return
 	}
-	targeted := o.targets()
 	// What a comparison or a NOT may fuse into: liveness says, and only
 	// then is it worked out.
 	fusable := false
-	for i := 0; i+1 < len(code) && !fusable; i++ {
-		switch bc.Ops[code[i].Op].Name {
-		case "EQI", "NEI", "LTI", "LEI", "NOT":
-			n := bc.Ops[code[o.next(i+1)].Op].Name
-			fusable = n == "JT" || n == "JF"
+	hasCandidate := false
+	for i := range code {
+		op := code[i].Op
+		if selectKonst[op] && (o.konsts[i][0] != nil || o.konsts[i][1] != nil) {
+			hasCandidate = true
 		}
-	}
-	var live []regset
-	if fusable {
-		live = o.liveness()
-	}
-	after := map[int]regset{}
-	cur := newRegset(o.n)
-	for b := range o.blocks {
-		if !fusable {
-			break
-		}
-		o.liveOut(live, b, cur)
-		o.walkBack(live, b, cur, func(i int, l regset) {
-			if bc.Ops[code[i].Op].Name == "JT" || bc.Ops[code[i].Op].Name == "JF" {
-				after[i] = append(regset(nil), l...)
+		if i+1 < len(code) && !fusable {
+			switch op {
+			case opEQI, opNEI, opLTI, opLEI, opNOT:
+				nx := o.next(i + 1)
+				if nx < len(code) && (code[nx].Op == opJT || code[nx].Op == opJF) {
+					fusable = true
+					hasCandidate = true
+				}
 			}
-		})
+		}
 	}
-	imm := func(v int64) int32 { return int32(uint16(int16(v))) }
+	if !hasCandidate {
+		o.konsts = o.konsts[:0]
+		return
+	}
+	var targeted []bool
+	var deadJump []bool
+	if fusable {
+		targeted = o.targets()
+		live := o.liveness()
+		if cap(o.deadJumps) < len(code) {
+			o.deadJumps = make([]bool, len(code))
+		}
+		deadJump = o.deadJumps[:len(code)]
+		clear(deadJump)
+		w := (o.n + 63) / 64
+		if cap(o.liveTmp) < w {
+			o.liveTmp = make([]uint64, w)
+		}
+		cur := regset(o.liveTmp[:w])
+		for b := range o.blocks {
+			o.liveOut(live, b, cur)
+			bl := &o.blocks[b]
+			for i := bl.end - 1; i >= bl.start; i-- {
+				c := &code[i]
+				if c.Op == opJT || c.Op == opJF {
+					deadJump[i] = !cur.has(int(c.Args[0]))
+				}
+				if r := kill(c); r >= 0 {
+					cur.del(r)
+				}
+				o.addReads(c, cur)
+				o.throwLive(i, live, cur)
+			}
+		}
+	}
 	for i := range code {
 		in := &code[i]
 		k := o.konsts[i]
-		name := bc.Ops[in.Op].Name
-		switch name {
-		case "ADDI", "MULI":
+		switch in.Op {
+		case opADDI, opMULI:
 			// Commutative: the known one either side.
 			if k[1] == nil && k[0] != nil {
 				in.Args[1], in.Args[2] = in.Args[2], in.Args[1]
 				k[0], k[1] = k[1], k[0]
 			}
-			fallthrough
-		case "SUBI":
 			if k[1] != nil && fits16(k[1].i) {
-				in.Op = op(name[:3] + "IS")
-				in.Args[2] = imm(k[1].i)
+				if in.Op == opADDI {
+					in.Op = opADDIS
+				} else {
+					in.Op = opMULIS
+				}
+				in.Args[2] = int32(uint16(int16(k[1].i)))
 				o.changed = true
 			}
-		case "DIVI", "MODI":
+		case opSUBI:
+			if k[1] != nil && fits16(k[1].i) {
+				in.Op = opSUBIS
+				in.Args[2] = int32(uint16(int16(k[1].i)))
+				o.changed = true
+			}
+		case opDIVI, opMODI:
 			if k[1] != nil && k[1].i != 0 && k[1].i != -1 {
 				if fits16(k[1].i) {
-					in.Op = op(name[:3] + "IS")
-					in.Args[2] = imm(k[1].i)
+					if in.Op == opDIVI {
+						in.Op = opDIVIS
+					} else {
+						in.Op = opMODIS
+					}
+					in.Args[2] = int32(uint16(int16(k[1].i)))
 				} else {
 					// The divisor a constant of the pool's: no load before
 					// it, and a literal in the C (a multiply, not a divide).
-					in.Op = op(name[:3] + "IK")
+					if in.Op == opDIVI {
+						in.Op = opDIVIK
+					} else {
+						in.Op = opMODIK
+					}
 					in.Args[2] = int32(o.intConst(k[1].i))
 				}
 				o.changed = true
 			}
-		case "WADDI", "WSUBI":
-			if name == "WADDI" && k[1] == nil && k[0] != nil {
+		case opWADDI, opWSUBI:
+			if in.Op == opWADDI && k[1] == nil && k[0] != nil {
 				in.Args[1], in.Args[2] = in.Args[2], in.Args[1]
 				k[0], k[1] = k[1], k[0]
 			}
 			if k[1] != nil {
 				v := k[1].i
-				if name == "WSUBI" {
+				if in.Op == opWSUBI {
 					v = -v
 				}
-				if fits16(v) && !(name == "WSUBI" && k[1].i == math.MinInt64) {
-					in.Op = op("ADDIK")
-					in.Args[2] = imm(v)
+				if fits16(v) && !(in.Op == opWSUBI && k[1].i == math.MinInt64) {
+					in.Op = opADDIK
+					in.Args[2] = int32(uint16(int16(v)))
 					o.changed = true
 				}
 			}
-		case "NOT":
+		case opNOT:
+			if !fusable {
+				break
+			}
 			// NOT c, x; JT c: JF x.
 			j := o.next(i + 1)
 			if j >= len(code) || targeted[j] {
 				break
 			}
-			jn := bc.Ops[code[j].Op].Name
+			jop := code[j].Op
 			c := in.Args[0]
-			if (jn != "JT" && jn != "JF") || code[j].Args[0] != c || after[j] == nil || after[j].has(int(c)) {
+			if (jop != opJT && jop != opJF) || code[j].Args[0] != c || !deadJump[j] {
 				break
 			}
-			code[j].Op = op(inverse[jn].op)
+			code[j].Op = inverseOp[jop]
 			code[j].Args[0] = in.Args[1]
 			o.nop(i)
-		case "EQI", "NEI", "LTI", "LEI":
+		case opEQI, opNEI, opLTI, opLEI:
+			if !fusable {
+				break
+			}
 			j := o.next(i + 1)
 			if j >= len(code) || targeted[j] {
 				break
 			}
-			jn := bc.Ops[code[j].Op].Name
+			jop := code[j].Op
 			c := in.Args[0]
-			if (jn != "JT" && jn != "JF") || code[j].Args[0] != c || after[j] == nil || after[j].has(int(c)) {
+			if (jop != opJT && jop != opJF) || code[j].Args[0] != c || !deadJump[j] {
 				break
 			}
-			fop, x, y, _ := fusedJump(name, jn == "JT", in.Args[1], in.Args[2], k[0], k[1])
+			fop, x, y, _ := fusedJump(in.Op, jop == opJT, in.Args[1], in.Args[2], k[0], k[1])
 			l := code[j].Args[1]
-			code[j] = Instr{Op: op(fop), Args: [5]int32{x, y, l}, Line: code[j].Line}
+			code[j] = Instr{Op: fop, Args: [5]int32{x, y, l}, Line: code[j].Line}
 			o.nop(i)
 		}
 	}
-	o.konsts = nil
+	o.konsts = o.konsts[:0]
 }
 
 // ---------------------------------------------------------------------
@@ -1066,63 +1670,65 @@ func (o *optimizer) coalesce() {
 	targeted := o.targets()
 	live := o.liveness()
 	none := o.noneBefore()
-	cur := newRegset(o.n)
+	w := (o.n + 63) / 64
+	if cap(o.liveTmp) < w {
+		o.liveTmp = make([]uint64, w)
+	}
+	cur := regset(o.liveTmp[:w])
 	for b := range o.blocks {
 		o.liveOut(live, b, cur)
-		o.walkBack(live, b, cur, func(i int, after regset) {
+		bl := &o.blocks[b]
+		for i := bl.end - 1; i >= bl.start; i-- {
 			in := &code[i]
-			if in.Op != opMOV && in.Op != opMOVR || targeted[i] {
-				return
-			}
-			d, t := int(in.Args[0]), int(in.Args[1])
-			if d == t || after.has(t) || in.Op == opMOV && f.Kinds[t] == bc.KRef {
-				// (MOV of a reference moves it, and its destination's old
-				// value isn't let go of: a register moved from.)
-				return
-			}
-			// The write of t this copies, earlier in the block: what's
-			// between mustn't read or write d or t, nor throw to a
-			// handler that reads d (which would then see it written).
-			j := i - 1
-			for ; j >= o.blocks[b].start; j-- {
-				c := &code[j]
-				if c.Op == opNOP {
-					continue
+			if (in.Op == opMOV || in.Op == opMOVR) && !targeted[i] {
+				d, t := int(in.Args[0]), int(in.Args[1])
+				if d != t && !cur.has(t) && !(in.Op == opMOV && f.Kinds[t] == bc.KRef) {
+					// The write of t this copies, earlier in the block: what's
+					// between mustn't read or write d or t, nor throw to a
+					// handler that reads d (which would then see it written).
+					j := i - 1
+					ok := true
+					for ; j >= bl.start; j-- {
+						c := &code[j]
+						if c.Op == opNOP {
+							continue
+						}
+						if kill(c) == t || c.Op == opMGETJ && int(c.Args[0]) == t {
+							break
+						}
+						if o.readsReg(c, d) || o.writesReg(c, d) || o.readsReg(c, t) || o.writesReg(c, t) {
+							ok = false
+							break
+						}
+						if h := o.handlerOf[j]; h >= 0 && opInfos[c.Op].throws && live[o.blockOf[h]].has(d) {
+							ok = false
+							break
+						}
+					}
+					if ok && j >= bl.start {
+						wr := &code[j]
+						info := &opInfos[wr.Op]
+						def := info.def
+						if def < 0 && wr.Op == opMGETJ {
+							def = info.maydef
+						}
+						if def >= 0 && int(wr.Args[def]) == t &&
+							(!o.readsReg(wr, d) || info.alias) &&
+							!o.writesReg(wr, d) &&
+							(f.Kinds[t] != bc.KRef || (none.has(j, t) && o.releasedNext(i, t, d))) {
+							wr.Args[def] = int32(d)
+							o.nop(i)
+						}
+					}
 				}
-				if kill(c) == t || c.Op == op("MGETJ") && int(c.Args[0]) == t {
-					break
-				}
-				if o.readsReg(c, d) || o.writesReg(c, d) || o.readsReg(c, t) || o.writesReg(c, t) {
-					return
-				}
-				if h := o.handlerOf[j]; h >= 0 && o.throwsHere(c) && live[o.blockOf[h]].has(d) {
-					return
-				}
 			}
-			if j < o.blocks[b].start {
-				return
+			// Update cur for walkBack (note: if in was NOP'd, kill is -1 and reads/throws nothing).
+			if r := kill(in); r >= 0 {
+				cur.del(r)
 			}
-			w := &code[j]
-			info := &opInfos[w.Op]
-			def := info.def
-			if def < 0 && w.Op == op("MGETJ") {
-				def = info.maydef
-			}
-			if def < 0 || int(w.Args[def]) != t {
-				return
-			}
-			if o.readsReg(w, d) && !info.alias {
-				return
-			}
-			if o.writesOther(w, t, d) {
-				return
-			}
-			if f.Kinds[t] == bc.KRef && (!none.has(j, t) || !o.releasedNext(i, t, d)) {
-				return
-			}
-			w.Args[def] = int32(d)
-			o.nop(i)
-		})
+			o.addReads(in, cur)
+			o.throwLive(i, live, cur)
+		}
 	}
 }
 
@@ -1134,12 +1740,13 @@ func (o *optimizer) coalesce() {
 // than the lowering lets it go.)
 func (o *optimizer) releasedNext(i, t, d int) bool {
 	code := o.f.Code
-	for k := i + 1; k < o.blocks[o.blockOf[i]].end; k++ {
+	end := o.blocks[o.blockOf[i]].end
+	for k := i + 1; k < end; k++ {
 		c := &code[k]
 		if c.Op == opNOP {
 			continue
 		}
-		if o.readsReg(c, t) || o.writesReg(c, d) || o.throwsHere(c) {
+		if o.readsReg(c, t) || o.writesReg(c, d) || opInfos[c.Op].throws {
 			return false
 		}
 		if o.writesReg(c, t) {
@@ -1149,33 +1756,30 @@ func (o *optimizer) releasedNext(i, t, d int) bool {
 	return false
 }
 
-// writesOther reports whether in writes d other than as its result t.
-func (o *optimizer) writesOther(in *Instr, t, d int) bool {
-	found := false
-	o.writes(in, func(r int) {
-		if r == d {
-			found = true
-		}
-	})
-	return found
-}
-
 // deadCode deletes what computes a value nothing reads: a scalar's, or
 // a new value (a struct, an array...) into a reference register that
 // held none: nothing reads it, so nothing borrows it, and nothing held
 // is let go. A copy of a reference stays: the copy may be what keeps
 // the value alive for what borrowed it. It also deletes copies of a
 // register into itself, and CLR of one known none.
-// fresh are the instructions whose result is a new value, not one
-// another register or object holds too.
-var fresh = map[bc.Op]bool{op("NEWS"): true, op("NEWA"): true, op("NEWE"): true, op("NEWM"): true, op("CLOS"): true, op("BOX"): true}
-
 func (o *optimizer) deadCode() {
 	f := o.f
 	code := f.Code
 	live := o.liveness()
-	none := o.noneBefore()
-	cur := newRegset(o.n)
+	var none noneSets
+	haveNone := false
+	getNone := func() *noneSets {
+		if !haveNone {
+			none = o.noneBefore()
+			haveNone = true
+		}
+		return &none
+	}
+	w := (o.n + 63) / 64
+	if cap(o.liveTmp) < w {
+		o.liveTmp = make([]uint64, w)
+	}
+	cur := regset(o.liveTmp[:w])
 	for b := range o.blocks {
 		o.liveOut(live, b, cur)
 		bl := &o.blocks[b]
@@ -1186,11 +1790,11 @@ func (o *optimizer) deadCode() {
 			switch {
 			case (in.Op == opMOV || in.Op == opMOVR) && in.Args[0] == in.Args[1]:
 				dead = true
-			case (in.Op == opCLR || in.Op == opKNONE) && none.has(i, int(in.Args[0])):
-				dead = true
+			case in.Op == opCLR || in.Op == opKNONE:
+				dead = getNone().has(i, int(in.Args[0]))
 			case info.pure && !info.throws:
 				if d := kill(in); d >= 0 && !cur.has(d) {
-					dead = f.Kinds[d] != bc.KRef || none.has(i, d) && fresh[in.Op]
+					dead = f.Kinds[d] != bc.KRef || (freshOp[in.Op] && getNone().has(i, d))
 				}
 			}
 			if dead {
@@ -1200,7 +1804,7 @@ func (o *optimizer) deadCode() {
 			if r := kill(in); r >= 0 {
 				cur.del(r)
 			}
-			o.reads(in, cur.add)
+			o.addReads(in, cur)
 			o.throwLive(i, live, cur)
 		}
 	}
@@ -1243,7 +1847,7 @@ func (o *optimizer) copyPairs() {
 			if o.readsReg(c, d) || o.writesReg(c, d) || o.writesReg(c, s) {
 				break
 			}
-			if h := o.handlerOf[k]; h >= 0 && o.throwsHere(c) && live[o.blockOf[h]].has(d) {
+			if h := o.handlerOf[k]; h >= 0 && opInfos[c.Op].throws && live[o.blockOf[h]].has(d) {
 				break
 			}
 		}
@@ -1261,9 +1865,15 @@ func (o *optimizer) copyPairs() {
 // d's value as long as d would have).
 func (o *optimizer) unreadAcross(i, d, s int) bool {
 	code := o.f.Code
-	seen := make([]bool, len(o.blocks))
+	nb := len(o.blocks)
+	if cap(o.flowHave) < nb {
+		o.flowHave = make([]bool, nb)
+	}
+	seen := o.flowHave[:nb]
+	clear(seen)
 	type span struct{ b, from int }
-	work := []span{{o.blockOf[i], i + 1}}
+	var stackBuf [16]span
+	work := append(stackBuf[:0], span{o.blockOf[i], i + 1})
 	for len(work) > 0 {
 		sp := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -1279,14 +1889,18 @@ func (o *optimizer) unreadAcross(i, d, s int) bool {
 				break
 			}
 		}
-		next := append([]int(nil), bl.exc...)
-		if !killed {
-			next = append(next, bl.succ()...)
-		}
-		for _, b := range next {
+		for _, b := range o.blockExc(sp.b) {
 			if !seen[b] {
 				seen[b] = true
 				work = append(work, span{b, o.blocks[b].start})
+			}
+		}
+		if !killed {
+			for _, b := range bl.succ() {
+				if !seen[b] {
+					seen[b] = true
+					work = append(work, span{b, o.blocks[b].start})
+				}
 			}
 		}
 	}
@@ -1303,27 +1917,26 @@ func (o *optimizer) compactRegs() {
 	for r := 0; r < f.NParams && r < o.n; r++ {
 		used[r] = true
 	}
-	mark := func(r int) {
-		if r >= 0 && r < o.n {
-			used[r] = true
-		}
-	}
 	for i := range f.Code {
 		in := &f.Code[i]
 		for j, kind := range bc.Ops[in.Op].Operands {
 			if kind == bc.Reg && in.Args[j] != bc.None {
-				mark(int(in.Args[j]))
+				r := int(in.Args[j])
+				if r >= 0 && r < o.n {
+					used[r] = true
+				}
 			}
 		}
-		if s, n := o.blockRange(in); n > 0 {
-			if opInfos[in.Op].blockKind == blockRest {
-				// Its count is in a path: what's after its base stays.
-				for r := s; r < o.n; r++ {
-					mark(r)
-				}
-			} else {
-				for r := s; r < s+n; r++ {
-					mark(r)
+		if opInfos[in.Op].block >= 0 {
+			if s, n := o.blockRange(in); n > 0 {
+				if opInfos[in.Op].blockKind == blockRest {
+					for r := s; r < o.n; r++ {
+						used[r] = true
+					}
+				} else {
+					for r := s; r < s+n; r++ {
+						used[r] = true
+					}
 				}
 			}
 		}
@@ -1360,66 +1973,78 @@ func (o *optimizer) compactRegs() {
 	o.changed = true
 }
 
-// cseOps are the instructions whose scalar result is a function of their
-// operands' registers (and what those hold, which changes only as the
-// registers are written: a struct's fields with SETF of it, an array's
-// elements with SETIDX of it): two alike, with nothing written between,
-// compute the same value. One that throws throws in the first.
-var cseOps = func() map[bc.Op]bool {
-	m := map[bc.Op]bool{}
-	for _, n := range splitNames("ADDI SUBI MULI DIVI MODI NEGI WADDI WSUBI WMULI ADDIK EQI NEI LTI LEI BAND BOR BXOR BNOT SHL SHR " +
-		"ADDF SUBF MULF DIVF MODF NEGF EQF NEF LTF LEF I2F F2I NOT ISNONE LTS EQ NE LEN ECASE ISSHAPE " +
-		"ADDIS SUBIS MULIS DIVIS MODIS DIVIK MODIK GETF GETP IDX IDXF") {
-		m[op(n)] = true
-	}
-	return m
-}()
-
 // cse replaces a scalar computed again in a block, from registers not
 // written since, with a copy of the first result (copyProp then reads
 // that): b.vx * b.vx reads the field once.
 func (o *optimizer) cse() {
 	f := o.f
 	code := f.Code
-	type key struct {
-		op   bc.Op
-		args [4]int32
+	invalidate := func(seen map[cseKey]int32, w int) {
+		for k, e := range seen {
+			if int(e) == w {
+				delete(seen, k)
+				continue
+			}
+			ops := bc.Ops[k.op].Operands
+			for j := 0; j < len(ops)-1; j++ {
+				if ops[j+1] == bc.Reg && int(k.args[j]) == w {
+					delete(seen, k)
+					break
+				}
+			}
+		}
 	}
 	for b := range o.blocks {
 		bl := &o.blocks[b]
-		seen := map[key]int32{}
+		if bl.end-bl.start < 2 {
+			continue
+		}
+		if o.cseSeen == nil {
+			o.cseSeen = make(map[cseKey]int32, 16)
+		} else {
+			clear(o.cseSeen)
+		}
+		seen := o.cseSeen
 		for i := bl.start; i < bl.end; i++ {
 			in := &code[i]
 			d := kill(in)
-			if cseOps[in.Op] && d >= 0 && f.Kinds[d] != bc.KRef && opInfos[in.Op].block < 0 {
-				var k key
+			if len(seen) > 0 && cseOpTable[in.Op] && d >= 0 && f.Kinds[d] != bc.KRef && opInfos[in.Op].block < 0 {
+				var k cseKey
 				k.op = in.Op
-				copy(k.args[:], in.Args[1:])
+				k.args = [4]int32{in.Args[1], in.Args[2], in.Args[3], in.Args[4]}
 				if e, ok := seen[k]; ok && int(e) != d && f.Kinds[e] == f.Kinds[d] {
 					*in = Instr{Op: opMOV, Args: [5]int32{int32(d), e}, Line: in.Line}
 					o.changed = true
 				}
 			}
 			// What it writes invalidates what read or held it.
-			o.writes(in, func(w int) {
-				for k, e := range seen {
-					if int(e) == w {
-						delete(seen, k)
-						continue
+			if len(seen) > 0 {
+				info := &opInfos[in.Op]
+				if info.unknown {
+					clear(seen)
+				} else {
+					if d >= 0 {
+						invalidate(seen, d)
 					}
-					n := len(bc.Ops[k.op].Operands) - 1
-					for j := 0; j < n; j++ {
-						if bc.Ops[k.op].Operands[j+1] == bc.Reg && int(k.args[j]) == w {
-							delete(seen, k)
-							break
+					if info.maydef >= 0 && len(seen) > 0 {
+						invalidate(seen, int(in.Args[info.maydef]))
+					}
+					if info.inout >= 0 && len(seen) > 0 {
+						invalidate(seen, int(in.Args[info.inout]))
+					}
+					if info.blockWrites && len(seen) > 0 && !o.p.notMut(in) {
+						if st, cnt := o.blockRange(in); cnt > 0 {
+							for r := st; r < st+cnt && len(seen) > 0; r++ {
+								invalidate(seen, r)
+							}
 						}
 					}
 				}
-			})
-			if in.Op != opMOV && cseOps[in.Op] && d >= 0 && f.Kinds[d] != bc.KRef && !o.readsReg(in, d) {
-				var k key
+			}
+			if in.Op != opMOV && cseOpTable[in.Op] && d >= 0 && f.Kinds[d] != bc.KRef && !o.readsReg(in, d) {
+				var k cseKey
 				k.op = in.Op
-				copy(k.args[:], in.Args[1:])
+				k.args = [4]int32{in.Args[1], in.Args[2], in.Args[3], in.Args[4]}
 				seen[k] = int32(d)
 			}
 		}

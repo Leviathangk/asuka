@@ -1244,6 +1244,7 @@ ak_view *ak_ui_new(uint16_t el) {
 	if (!cls) ak_panic("ui: no element %u", el);
 	ak_ui_root *r = ak_ui_current();
 	ak_view *e = ak_view_new(r, cls, el, !(cls->flags & AK_ELF_FLATTEN));
+	e->defer_style = true;
 	// Finalized as it's placed, or at the next flush (a view only
 	// referred to).
 	ak_vec_push(&r->init_q, (ak_view *)ak_retain(e));
@@ -1293,19 +1294,19 @@ static void set_key(ak_view *v, uint16_t key, ak_val value, bool outer) {
 		prev = ent->v;
 		ent->v = value;
 	} else {
-		ak_vec_push(&v->style, ((ak_style_ent){key, value}));
+		ak_view_style_push(v, (ak_style_ent){key, value});
 	}
 	if (v->cls->set) v->cls->set(v, key, value, had ? &prev : NULL);
 	ak_release_val(prev, k);
 }
 
 // A binding: a key that follows a closure, in a render effect.
+// Allocated inline inside its ak_comp (ak_effect_new_inline).
 typedef struct {
 	ak_view *v;
 	ak_closure *thunk;
 	uint16_t key;
 	bool outer;
-	ak_comp_info info;
 } binding;
 
 static void binding_run(void *ctx) {
@@ -1325,7 +1326,6 @@ static void binding_drop(void *ctx) {
 	binding *b = ctx;
 	ak_release(b->v);
 	ak_release(b->thunk);
-	ak_free(b);
 }
 
 // binding_describe names a binding as its source says it: "Card's text
@@ -1339,16 +1339,18 @@ static void binding_describe(void *ctx, char *buf, size_t n) {
 
 static const void *binding_site(void *ctx) { return ak_vm_where_site(((binding *)ctx)->thunk); }
 
+static const ak_comp_info binding_info = {.drop = binding_drop, .label = "binding", .describe = binding_describe, .site = binding_site};
+
+static void binding_init(void *ctx, void *arg) {
+	binding *b = ctx;
+	*b = *(const binding *)arg;
+}
+
 static void bind_key(ak_view *v, uint16_t key, ak_closure *thunk, bool outer) {
 	check_key(v, key);
 	if (outer && key >= AK_KEY__STYLE_END) ak_panic("ui: %s isn't a style key", ak_key_names[key]);
-	binding *b = ak_alloc(sizeof *b);
-	b->v = ak_retain(v);
-	b->thunk = ak_retain(thunk);
-	b->key = key;
-	b->outer = outer;
-	b->info = (ak_comp_info){.drop = binding_drop, .label = ak_key_names[key], .describe = binding_describe, .site = binding_site};
-	ak_effect_new(binding_run, b, AK_EFFECT_RENDER, &b->info);
+	binding init = {.v = ak_retain(v), .thunk = ak_retain(thunk), .key = key, .outer = outer};
+	ak_effect_new_inline(binding_run, sizeof(binding), binding_init, &init, AK_EFFECT_RENDER, &binding_info);
 }
 
 void ak_ui_bind(ak_view *v, uint16_t key, ak_closure *thunk) { bind_key(v, key, thunk, false); }
@@ -1371,7 +1373,7 @@ void ak_ui_on(ak_view *v, uint16_t ev, ak_closure *handler) {
 			found = true;
 		}
 	}
-	if (!found) ak_vec_push(&v->handlers, ((ak_handler_ent){ev, handler}));
+	if (!found) ak_view_handlers_push(v, (ak_handler_ent){ev, handler});
 	// A container with a handler has a view of its own.
 	if (!v->real && (v->cls->flags & (AK_ELF_FLATTEN | AK_ELF_FRAGMENT)) == AK_ELF_FLATTEN) ak_view_make_real(v);
 	ak_event_kind k = ak_ev_ops(ev);

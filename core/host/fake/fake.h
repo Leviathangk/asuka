@@ -67,6 +67,8 @@ struct ak_fake_view {
 	ak_id id;
 	ak_view_kind kind;
 	ak_fake_view *parent;
+	uint32_t parent_idx;
+	uint32_t dead_children;
 	ak_fake_view_vec children;
 	AK_VEC(ak_fake_prop) props;
 	float frame[4];  // x, y, w, h
@@ -143,6 +145,7 @@ struct ak_fake {
 	// The views, by ID (ak_fake_view_of).
 	ak_fake_view **slots;
 	uint32_t slots_cap, nviews;
+	AK_VEC(ak_id) compact_q;  // parents with tombstones in children, compacted after batch
 	// The ops applied since the last reset (none while unlogged: a
 	// bench's measured part).
 	AK_VEC(ak_fake_record) ops;

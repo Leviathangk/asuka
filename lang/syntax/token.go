@@ -96,6 +96,27 @@ func (f *File) AddLine(offset int) {
 	f.mu.Unlock()
 }
 
+// initLines reserves capacity for the scanner's line-start table.
+func (f *File) initLines(capHint int) {
+	if cap(f.lines) < capHint {
+		ls := make([]int, len(f.lines), capHint)
+		copy(ls, f.lines)
+		f.lines = ls
+	}
+}
+
+// addLineFast records a line start during single-threaded scanning without mutex overhead.
+func (f *File) addLineFast(offset int) {
+	if n := len(f.lines); (n == 0 || f.lines[n-1] < offset) && offset < f.size {
+		f.lines = append(f.lines, offset)
+	}
+}
+
+// linesSnapshot returns the file's line-start table (safe after scanning completes).
+func (f *File) linesSnapshot() []int {
+	return f.lines
+}
+
 // Pos is the position of the byte at offset.
 func (f *File) Pos(offset int) Pos {
 	if offset < 0 || offset > f.size {
@@ -140,6 +161,36 @@ type FileSet struct {
 
 // NewFileSet returns an empty set.
 func NewFileSet() *FileSet { return &FileSet{base: 1} }
+
+// IncludeBase seeds an empty FileSet with the immutable files from base
+// (e.g. the cached prelude) so positions match without re-parsing them.
+func (s *FileSet) IncludeBase(base *FileSet) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.files) != 0 {
+		return false
+	}
+	s.base = base.base
+	s.files = append(s.files, base.files...)
+	return true
+}
+
+// HasBase reports whether s begins with base's files.
+func (s *FileSet) HasBase(base *FileSet) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.files) < len(base.files) || len(base.files) == 0 {
+		return false
+	}
+	return s.files[0] == base.files[0] && s.files[len(base.files)-1] == base.files[len(base.files)-1]
+}
+
+// Empty reports whether s has no files yet.
+func (s *FileSet) Empty() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.files) == 0
+}
 
 // AddFile adds a file of size bytes named name. Its positions follow the
 // last file's, with one to spare, so a file's end is a position too.

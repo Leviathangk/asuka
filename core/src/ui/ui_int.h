@@ -119,6 +119,10 @@ struct ak_view {
 	bool host_sized;
 	bool safe;      // a SafeArea: extra_pad follows the safe area
 	bool autofocus; // takes the keyboard once it's placed (its first frame)
+	bool defer_style;     // batch layout style updates until finalize
+	bool style_dirty;     // deferred layout style update pending
+	bool has_text_style;  // any text-measuring style key was set
+	bool box_embedded;    // box lives at the end of this ak_view allocation
 	ak_view *parent;  // not retained: the parent holds its children
 	ak_view *up;      // not retained: where a view of no parent shows (a cell's list, a sheet's window, a popover's anchor)
 	ak_view *bar;     // not retained: the view whose bar a view in a slot is in (a Screen's toolbar)
@@ -132,6 +136,9 @@ struct ak_view {
 	float extra_pad[4];      // a SafeArea's insets
 	AK_VEC(ak_style_ent) style;
 	AK_VEC(ak_handler_ent) handlers;
+	ak_view *kids_inline[4];
+	ak_style_ent style_inline[4];
+	ak_handler_ent handler_inline[1];
 	uint64_t listens[2];  // the ops events it listens for, a bit each (AK_EVENT_COUNT <= 128)
 	uint64_t outer[2];  // the style keys its component's caller set, a bit each (ak_ui_set_outer; AK_KEY__STYLE_END <= 128)
 	ak_owner *owner;   // retained: the owner it was made under
@@ -142,6 +149,83 @@ struct ak_view {
 	// A grid's tracks, converted for layout (what its style points to).
 	void *grid_mem;
 };
+
+// Small-buffer vector helpers for ak_view's inline-backed vectors.
+static inline void ak_view_kids_reserve(ak_view *e, uint32_t need) {
+	if (need <= e->kids.cap) return;
+	if (!e->kids.data && need <= AK_LEN(e->kids_inline)) {
+		e->kids.data = e->kids_inline;
+		e->kids.cap = AK_LEN(e->kids_inline);
+		return;
+	}
+	uint32_t cap = e->kids.cap ? e->kids.cap * 2 : 8;
+	while (cap < need) cap *= 2;
+	if (e->kids.data == e->kids_inline) {
+		ak_view **p = ak_alloc(sizeof(ak_view *) * cap);
+		if (e->kids.len) memcpy(p, e->kids_inline, sizeof(ak_view *) * e->kids.len);
+		e->kids.data = p;
+	} else {
+		e->kids.data = ak_realloc(e->kids.data, sizeof(ak_view *) * cap);
+	}
+	e->kids.cap = cap;
+}
+
+static inline void ak_view_kids_push(ak_view *e, ak_view *k) {
+	ak_view_kids_reserve(e, e->kids.len + 1);
+	e->kids.data[e->kids.len++] = k;
+}
+
+static inline void ak_view_kids_free(ak_view *e) {
+	if (e->kids.data && e->kids.data != e->kids_inline) ak_free(e->kids.data);
+	e->kids.data = NULL;
+	e->kids.len = e->kids.cap = 0;
+}
+
+static inline void ak_view_style_push(ak_view *e, ak_style_ent ent) {
+	if (e->style.len == e->style.cap) {
+		if (!e->style.data) {
+			e->style.data = e->style_inline;
+			e->style.cap = AK_LEN(e->style_inline);
+		} else {
+			uint32_t cap = e->style.cap * 2;
+			if (e->style.data == e->style_inline) {
+				ak_style_ent *p = ak_alloc(sizeof(ak_style_ent) * cap);
+				memcpy(p, e->style_inline, sizeof(ak_style_ent) * e->style.len);
+				e->style.data = p;
+			} else {
+				e->style.data = ak_realloc(e->style.data, sizeof(ak_style_ent) * cap);
+			}
+			e->style.cap = cap;
+		}
+	}
+	e->style.data[e->style.len++] = ent;
+}
+
+static inline void ak_view_handlers_push(ak_view *e, ak_handler_ent ent) {
+	if (e->handlers.len == e->handlers.cap) {
+		if (!e->handlers.data) {
+			e->handlers.data = e->handler_inline;
+			e->handlers.cap = AK_LEN(e->handler_inline);
+		} else {
+			uint32_t cap = e->handlers.cap * 2;
+			if (e->handlers.data == e->handler_inline) {
+				ak_handler_ent *p = ak_alloc(sizeof(ak_handler_ent) * cap);
+				memcpy(p, e->handler_inline, sizeof(ak_handler_ent) * e->handlers.len);
+				e->handlers.data = p;
+			} else {
+				e->handlers.data = ak_realloc(e->handlers.data, sizeof(ak_handler_ent) * cap);
+			}
+			e->handlers.cap = cap;
+		}
+	}
+	e->handlers.data[e->handlers.len++] = ent;
+}
+
+static inline void ak_view_handlers_free(ak_view *e) {
+	if (e->handlers.data && e->handlers.data != e->handler_inline) ak_free(e->handlers.data);
+	e->handlers.data = NULL;
+	e->handlers.len = e->handlers.cap = 0;
+}
 
 // The shared measure cache: two generations of up to 1024 entries,
 // keyed by content.
@@ -164,11 +248,13 @@ typedef struct {
 	float max_w, max_h;  // what the host said it draws it at most (+inf: nothing)
 } ak_mentry;
 
-#define AK_MCACHE_MAX 1024
-#define AK_MCACHE_SLOTS 2048
+#define AK_MCACHE_INIT_SLOTS 256
+#define AK_MCACHE_MAX 4096
+#define AK_MCACHE_SLOTS 8192
 
 typedef struct {
-	ak_mentry *cur, *old;  // AK_MCACHE_SLOTS each
+	ak_mentry *cur, *old;
+	uint32_t cur_cap, old_cap;
 	uint32_t ncur, nold;
 	uint64_t hits;
 } ak_mcache;
@@ -660,12 +746,21 @@ ak_path *ak_path_push(ak_path *base, const char *seg, size_t n);
 void ak_path_pop(ak_path *prev);
 void ak_path_reset(void);
 
+// Stack-allocated path frame (zero heap allocs when nothing inside captures).
+typedef struct {
+	uint64_t opaque[10];
+} ak_path_frame;
+
+void ak_path_push_stack(ak_path_frame *f, ak_path *base, const char *seg, size_t n);
+void ak_path_pop_stack(ak_path_frame *f);
+
 // ---- The reactive values of the VM (vm/react.c), which For's rows
 // are made of ----
 
 ak_val ak_vm_cell_new(ak_val v, ak_kind k, ak_str *keep_key);
 ak_val ak_vm_cell_get(void *cell, bool track);
 void ak_vm_cell_set(void *cell, ak_val v);  // takes v
+void ak_vm_cell_update(void *cell, ak_val v, ak_kind k);  // borrows v, skips retain/eq if identical pointer/bits
 bool ak_vm_cell_read_by(void *cell, const ak_comp *c);  // whole, or a path below it
 ak_val ak_vm_acc_cell(void *cell_or_memo);
 ak_val ak_vm_acc_get(void *acc);

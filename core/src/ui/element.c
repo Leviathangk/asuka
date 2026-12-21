@@ -65,7 +65,10 @@ void ak_view_drop_id(ak_id id) {
 static void view_drop(ak_opaque *o);
 
 ak_view *ak_view_new(ak_ui_root *r, const ak_el_class *cls, uint16_t el, bool real) {
-	ak_view *e = ak_opaque_new(AK_TAG_VIEW, sizeof(ak_view), view_drop);
+	bool frag = (cls->flags & AK_ELF_FRAGMENT) != 0;
+	size_t view_sz = (sizeof(ak_view) + 15) & ~(size_t)15;
+	size_t total = frag ? sizeof(ak_view) : view_sz + ak_lnode_sizeof();
+	ak_view *e = ak_opaque_new(AK_TAG_VIEW, total, view_drop);
 	e->r = r;
 	ak_root_retain(r);
 	e->cls = cls;
@@ -75,12 +78,20 @@ ak_view *ak_view_new(ak_ui_root *r, const ak_el_class *cls, uint16_t el, bool re
 	e->owner = ak_current_owner();
 	if (e->owner) ak_owner_retain(e->owner);
 	ak_ui.stats.views++;
-	if (cls->flags & AK_ELF_FRAGMENT) {
+	if (frag) {
 		e->frag = true;
 	} else {
-		e->box = ak_lnode_new();
+		e->box = (ak_lnode *)((char *)e + view_sz);
+		e->box_embedded = true;
+		ak_lnode_init(e->box);
 		ak_lnode_set_context(e->box, e);
-		ak_style_relayout(e);
+		if (cls->adjust) {
+			ak_style_relayout(e);
+		} else {
+			ak_lstyle *ls = ak_lnode_style(e->box);
+			ls->flex_direction = AK_LCOLUMN;
+			ls->direction = ak_view_ldir(e);
+		}
 	}
 	if (real) ak_view_make_view(e);
 	if (cls->init) cls->init(e);
@@ -114,20 +125,23 @@ static void view_drop(ak_opaque *o) {
 	if (e->id && ak_view_of(e->id) == e) ak_view_drop_id(e->id);
 	// Its box first: its kids' boxes are orphaned, not each searched for
 	// and moved out of it (n² for a long list's).
-	if (e->box) ak_lnode_free(e->box);
+	if (e->box) {
+		if (e->box_embedded) ak_lnode_destroy(e->box);
+		else ak_lnode_free(e->box);
+	}
 	e->box = NULL;
 	for (uint32_t i = 0; i < e->kids.len; i++) {
 		ak_view *k = e->kids.data[i];
 		if (k->parent == e) k->parent = NULL;
 		ak_release(k);
 	}
-	ak_vec_free(&e->kids);
+	ak_view_kids_free(e);
 	if (e->cls->drop) e->cls->drop(e);
 	ak_ix_free(e);
 	ak_release(e->prov);
 	ak_style_free(e);
 	for (uint32_t i = 0; i < e->handlers.len; i++) ak_release(e->handlers.data[i].c);
-	ak_vec_free(&e->handlers);
+	ak_view_handlers_free(e);
 	ak_release(e->text);
 	ak_release(e->text2);
 	ak_free(e->grid_mem);
@@ -141,6 +155,11 @@ static void view_drop(ak_opaque *o) {
 void ak_view_finalize(ak_view *e) {
 	if (!e || e->finalized) return;
 	e->finalized = true;
+	e->defer_style = false;
+	if (e->style_dirty) {
+		e->style_dirty = false;
+		ak_style_relayout(e);
+	}
 	if (e->cls->finalize) e->cls->finalize(e);
 }
 
@@ -304,7 +323,7 @@ void ak_view_append(ak_view *e, ak_view *k) {
 	ak_view_finalize(k);
 	if (k->parent) ak_panic("ui: a view added twice (it has a parent already)");
 	k->parent = e;
-	ak_vec_push(&e->kids, (ak_view *)ak_retain(k));
+	ak_view_kids_push(e, (ak_view *)ak_retain(k));
 	ak_view_placed(k);
 	ak_view_inherit_dir(e, k);
 	ak_view_mark_kids(e);
@@ -546,19 +565,21 @@ static ak_lsize measure_cb(void *ctx, ak_lconstraints c) {
 	k.variant = e->variant;
 	k.text = e->text;
 	k.text2 = e->text2;
-	const ak_val *font = ak_style_get(e, AK_KEY_FONT);
-	if (font && font->p) {
-		const ak_struct *f = font->p;
-		k.font_style = (int32_t)f->f[0].i;
-		k.font_size = (float)f->f[1].f;
-		k.font_weight = (int32_t)f->f[2].i;
-		k.family = f->f[3].p;
-		k.font_traits = (int32_t)((f->f[4].i ? 1 : 0) | (f->f[5].i ? 2 : 0) | (f->f[6].i ? 4 : 0));
+	if (e->has_text_style) {
+		const ak_val *font = ak_style_get(e, AK_KEY_FONT);
+		if (font && font->p) {
+			const ak_struct *f = font->p;
+			k.font_style = (int32_t)f->f[0].i;
+			k.font_size = (float)f->f[1].f;
+			k.font_weight = (int32_t)f->f[2].i;
+			k.family = f->f[3].p;
+			k.font_traits = (int32_t)((f->f[4].i ? 1 : 0) | (f->f[5].i ? 2 : 0) | (f->f[6].i ? 4 : 0));
+		}
+		k.lines = ak_style_int(e, AK_KEY_LINES, 0);
+		k.letter_spacing = ak_style_float(e, AK_KEY_LETTER_SPACING, 0);
+		k.line_height = ak_style_float(e, AK_KEY_LINE_HEIGHT, 0);
+		k.min_scale = ak_style_float(e, AK_KEY_MINIMUM_SCALE, 0);
 	}
-	k.lines = ak_style_int(e, AK_KEY_LINES, 0);
-	k.letter_spacing = ak_style_float(e, AK_KEY_LETTER_SPACING, 0);
-	k.line_height = ak_style_float(e, AK_KEY_LINE_HEIGHT, 0);
-	k.min_scale = ak_style_float(e, AK_KEY_MINIMUM_SCALE, 0);
 	k.font_scale = ak_view_font_scale(e);
 	k.scale = ak_view_scale(e);
 	k.inset = e->insets[0] != 0 || e->insets[1] != 0 || e->insets[2] != 0 || e->insets[3] != 0;

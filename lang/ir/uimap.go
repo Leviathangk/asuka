@@ -40,6 +40,7 @@ const (
 	uiTask       = "ui.task"        // (closure) -> void: starts it as a task when the component mounts; cancelled when it goes
 	uiOwner      = "ui.owner"       // () -> owner?: the current owner, which a component that holds handlers keeps in its env
 	uiHandler    = "ui.handler"     // (async closure, owner?) -> closure: a handler of a component's event, its tasks held by the owner (none: the current one) and run where it's made
+	uiStoreAcc   = "ui.store_acc"   // (store cell/memo/acc, field int, kind int) -> acc: accessor of a store's member, unwrapping static store props directly to the member's cell/acc
 	uiUse        = "ui.use"         // (key string, required int) -> the value provided under key (a store); none, or an error when required
 	uiScopeBegin = "ui.scope_begin" // () -> int: an owner of its own for a component that provides, the one it replaced
 	uiScopeEnd   = "ui.scope_end"   // (int) -> void: back to the owner scope_begin replaced
