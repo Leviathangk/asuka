@@ -608,11 +608,34 @@ final class AsukaPanRecognizer: UIPanGestureRecognizer {
     /// PanMinDistance: how far the first touch moves before UIKit sees it
     /// move (its own slop is the least).
     private var minDistance: CGFloat = 0
+    /// The pointer button that started this pan (AsukaPointerButton).
+    var button: Int32 = AsukaPointerButton.primary.rawValue
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         if numberOfTouches == 0, let t = touches.first {
             down = t.location(in: nil)
-            minDistance = view.flatMap { AsukaRuntime.shared.nodeID(of: $0) }.flatMap { AsukaRuntime.shared.nodes[$0]?.panMinDistance } ?? 0
+            let node = view.flatMap { AsukaRuntime.shared.nodeID(of: $0) }.flatMap { AsukaRuntime.shared.nodes[$0] }
+            minDistance = node?.panMinDistance ?? 0
+            let mask = node?.panButtons ?? 1
+            var btn = AsukaPointerButton.primary.rawValue
+            #if !os(tvOS)
+            let bm = event.buttonMask
+            if !bm.isEmpty {
+                if bm.contains(.secondary) {
+                    btn = AsukaPointerButton.secondary.rawValue
+                } else if (bm.rawValue & (1 << 2)) != 0 {
+                    btn = AsukaPointerButton.middle.rawValue
+                } else if !bm.contains(.primary) {
+                    state = .failed
+                    return
+                }
+            }
+            #endif
+            if (mask & (1 << btn)) == 0 {
+                state = .failed
+                return
+            }
+            button = btn
         }
         super.touchesBegan(touches, with: event)
     }
@@ -928,6 +951,7 @@ final class AsukaGestureDelegate: NSObject, UIGestureRecognizerDelegate {
         if let r = g as? AsukaPanRecognizer {
             if g.state == .began { r.began() }
             slop = r.slop
+            e.button = r.button
         }
         let p = g.location(in: v), t = g.translation(in: nil), vel = g.velocity(in: nil)
         e.x = Float(p.x); e.y = Float(p.y)

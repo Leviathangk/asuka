@@ -211,7 +211,7 @@ export class Writer {
   gesture(g) {
     this.u8(g.state);
     for (const f of [g.x, g.y, g.translationX, g.translationY, g.velocityX, g.velocityY, g.scale, g.rotation]) this.f32(f);
-    return this;
+    return this.u8(g.button || 0);
   }
   done() { return this.buf.slice(0, this.n); }
 }
@@ -230,6 +230,6 @@ export function environment() {
 
 /** A pan or pinch (see ops.Gesture), in points relative to the view. */
 export function gesture() {
-  return { state: 0, x: 0, y: 0, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0, scale: 1, rotation: 0 };
+  return { state: 0, x: 0, y: 0, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0, scale: 1, rotation: 0, button: 0 };
 }
 `

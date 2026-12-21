@@ -658,6 +658,8 @@ func uiWeight(_ v: Int32) -> UIFont.Weight? {
             n.panMinDistance = CGFloat(v.float)
         case (.view, AsukaProp.View.panSimultaneous):
             n.panSimultaneous = v.bool
+        case (.view, AsukaProp.View.panButtons):
+            n.panButtons = Int32(v.int)
         case (.scroll, AsukaProp.Scroll.edgeEffect):
             if let s = n.view as? UIScrollView { asukaEdgeEffect(s, v.enumValue) }
         case (.scroll, AsukaProp.Scroll.horizontal):

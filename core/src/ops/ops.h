@@ -281,9 +281,10 @@ enum { AK_POSTURE_FLAT, AK_POSTURE_TABLETOP, AK_POSTURE_BOOK };
 // in points per second).
 //
 // Wire format: u8 state; f32 x, y, translation x, y, velocity x, y,
-// scale, rotation.
+// scale, rotation; u8 button.
 typedef struct {
-	uint8_t state;  // AK_GESTURE_STATE_*
+	uint8_t state;   // AK_GESTURE_STATE_*
+	uint8_t button;  // AK_POINTER_BUTTON_*
 	float x, y;
 	float translation_x, translation_y;
 	float velocity_x, velocity_y;

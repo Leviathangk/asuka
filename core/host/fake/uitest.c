@@ -1850,6 +1850,16 @@ bool ak_uitest_double_tap(ak_uitest *a, ak_span text, ak_buf *err) {
 	return settled(a, err);
 }
 
+// ak_uitest_drag drags across what shows text by dx, dy with button
+// (AK_POINTER_BUTTON_*), driving its (or an ancestor's) pan or scroll.
+bool ak_uitest_drag(ak_uitest *a, ak_span text, double dx, double dy, uint8_t button, ak_buf *err) {
+	target t;
+	if (!one(a, text, by_view, &t, err)) return false;
+	if (disabled_view(t.v)) return failure(a, err, "\"%.*s\" is disabled", text);
+	ak_fake_drag_button(a->f, t.v, (float)dx, (float)dy, button);
+	return settled(a, err);
+}
+
 // ak_uitest_zoom pinches the zoomable Scroll showing text to scale.
 bool ak_uitest_zoom(ak_uitest *a, ak_span text, double scale, ak_buf *err) {
 	target t;
@@ -2511,6 +2521,14 @@ static ak_val t_double_tap(ak_val *a, uint32_t n) {
 	return done(ak_uitest_double_tap(app, span_of(a[1]), &err), &err);
 }
 
+static ak_val t_drag(ak_val *a, uint32_t n) {
+	ak_uitest *app = app_arg(a, n, "test.drag");
+	ak_buf err = {0};
+	double dx = n > 2 ? a[2].f : 0, dy = n > 3 ? a[3].f : 0;
+	uint8_t button = n > 4 && a[4].i >= 0 && a[4].i <= 2 ? (uint8_t)a[4].i : AK_POINTER_BUTTON_PRIMARY;
+	return done(ak_uitest_drag(app, span_of(a[1]), dx, dy, button, &err), &err);
+}
+
 static ak_val t_zoom(ak_val *a, uint32_t n) {
 	ak_uitest *app = app_arg(a, n, "test.zoom");
 	ak_buf err = {0};
@@ -2896,6 +2914,7 @@ void ak_uitest_builtins_init(void) {
 	ak_builtin_register("test.choose_suggestion", t_choose_suggestion);
 	ak_builtin_register("test.swipe", t_swipe);
 	ak_builtin_register("test.double_tap", t_double_tap);
+	ak_builtin_register("test.drag", t_drag);
 	ak_builtin_register("test.zoom", t_zoom);
 	ak_builtin_register("test.move_row", t_move_row);
 	ak_builtin_register("test.back", t_back);

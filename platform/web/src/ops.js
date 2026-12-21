@@ -120,7 +120,7 @@ export const Prop = Object.freeze({
 
 /** Each kind's own props, from 64. */
 export const KindProp = Object.freeze({
-  View: Object.freeze({ DropAccept: 64, DragItems: 65, TakesClicks: 66, PanAxis: 67, PanMinDistance: 68, PanSimultaneous: 69 }),
+  View: Object.freeze({ DropAccept: 64, DragItems: 65, TakesClicks: 66, PanAxis: 67, PanMinDistance: 68, PanSimultaneous: 69, PanButtons: 70 }),
   Text: Object.freeze({ Text: 64 }),
   Button: Object.freeze({ Title: 64, Variant: 65, Icon: 66 }),
   TextField: Object.freeze({ Value: 64, Placeholder: 65, Keyboard: 66, ReturnKey: 67, Secure: 68, Autocapitalize: 69, Autocorrect: 70, ContentType: 71, Multiline: 72, Plain: 73, Selection: 74, Rich: 75, PasteTypes: 76, Accessory: 77, Suggestions: 78, Dropdown: 79 }),
@@ -348,6 +348,7 @@ export const LocationAction = Object.freeze({ Replace: 0, Push: 1, Back: 2, Forw
 export const DevErrorAction = Object.freeze({ Dismiss: 0, Reload: 1 });
 export const VideoAction = Object.freeze({ EnterPictureInPicture: 0, ExitPictureInPicture: 1, EnterFullScreen: 2, ExitFullScreen: 3 });
 export const PanAxis = Object.freeze({ Both: 0, Horizontal: 1, Vertical: 2 });
+export const PointerButton = Object.freeze({ Primary: 0, Secondary: 1, Middle: 2 });
 export const DetentKind = Object.freeze({ Medium: 0, Large: 1, Fit: 2, Height: 3, Fraction: 4 });
 export const Cursor = Object.freeze({ Auto: 0, Arrow: 1, Pointer: 2, Text: 3, Crosshair: 4, Move: 5, Grab: 6, Grabbing: 7, NotAllowed: 8, Wait: 9, Progress: 10, Help: 11, ContextMenu: 12, Copy: 13, Alias: 14, ResizeHorizontal: 15, ResizeVertical: 16, ResizeDiagonal: 17, ResizeAntiDiagonal: 18, ResizeColumn: 19, ResizeRow: 20, ZoomIn: 21, ZoomOut: 22, Hidden: 23 });
 export const SelectionMode = Object.freeze({ Single: 0, Multiple: 1, None: 2 });
@@ -467,7 +468,7 @@ export class Writer {
   gesture(g) {
     this.u8(g.state);
     for (const f of [g.x, g.y, g.translationX, g.translationY, g.velocityX, g.velocityY, g.scale, g.rotation]) this.f32(f);
-    return this;
+    return this.u8(g.button || 0);
   }
   done() { return this.buf.slice(0, this.n); }
 }
@@ -486,7 +487,7 @@ export function environment() {
 
 /** A pan or pinch (see ops.Gesture), in points relative to the view. */
 export function gesture() {
-  return { state: 0, x: 0, y: 0, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0, scale: 1, rotation: 0 };
+  return { state: 0, x: 0, y: 0, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0, scale: 1, rotation: 0, button: 0 };
 }
 
 /** Encoders for the events hosts send, one per event kind: each returns the event's bytes. */

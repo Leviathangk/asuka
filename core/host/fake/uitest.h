@@ -109,6 +109,7 @@ bool ak_uitest_remove(ak_uitest *a, ak_span text, ak_buf *err);
 bool ak_uitest_choose_suggestion(ak_uitest *a, ak_span text, ak_buf *err);
 bool ak_uitest_swipe(ak_uitest *a, ak_span text, ak_span action, ak_buf *err);
 bool ak_uitest_double_tap(ak_uitest *a, ak_span text, ak_buf *err);
+bool ak_uitest_drag(ak_uitest *a, ak_span text, double dx, double dy, uint8_t button, ak_buf *err);
 bool ak_uitest_zoom(ak_uitest *a, ak_span text, double scale, ak_buf *err);
 bool ak_uitest_move_row(ak_uitest *a, ak_span text, int64_t to, ak_buf *err);
 bool ak_uitest_back(ak_uitest *a, ak_buf *err);

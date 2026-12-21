@@ -263,6 +263,9 @@ void wh_set_own(node *n, uint16_t p, const ak_value *v) {
 			n->pan_min = v->f > 0 ? (float)v->f : 0;
 		} else if (p == AK_PROP_VIEW_PAN_SIMULTANEOUS) {
 			n->pan_simul = v->i != 0;
+		} else if (p == AK_PROP_VIEW_PAN_BUTTONS) {
+			n->pan_buttons = (int32_t)v->i;
+			n->pan_buttons_set = true;
 		}
 		break;
 	case AK_KIND_TEXT:
@@ -1031,6 +1034,7 @@ static void pan(node *n, int state, POINT p, POINT s) {
 	float dt = (float)(now - n->pan_time) / 1e9f;
 	ak_event e = {.kind = AK_EVENT_PAN};
 	e.g.state = (uint8_t)state;
+	e.g.button = n->pan_btn;
 	e.g.x = wh_pt(n, p.x), e.g.y = wh_pt(n, p.y), e.g.scale = 1;
 	e.g.translation_x = wh_pt(n, s.x - n->press_scr.x), e.g.translation_y = wh_pt(n, s.y - n->press_scr.y);
 	if (dt > 0) e.g.velocity_x = wh_pt(n, s.x - n->drag_last.x) / dt, e.g.velocity_y = wh_pt(n, s.y - n->drag_last.y) / dt;
@@ -1050,6 +1054,52 @@ static void pan(node *n, int state, POINT p, POINT s) {
 }
 
 static bool pans(const node *n) { return node_listening(n, AK_EVENT_PAN) || node_listening(n, AK_EVENT_SWIPE); }
+static int32_t pan_buttons_of(const node *n) { return n->pan_buttons_set ? n->pan_buttons : 1; }
+static bool pans_button(const node *n, uint8_t btn) { return !n->disabled && pans(n) && (pan_buttons_of(n) & (1 << btn)) != 0; }
+
+// find_pan_target is the nearest view at or around n that pans with btn.
+static node *find_pan_target(node *n, uint8_t btn) {
+	for (node *p = n; p; p = p->parent)
+		if (p->hwnd && pans_button(p, btn)) return p;
+	return NULL;
+}
+
+static bool aux_mouse_down(node *n, HWND hwnd, LPARAM lp, uint8_t btn) {
+	node *t = find_pan_target(n, btn);
+	if (!t) return false;
+	POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+	if (t->hwnd != hwnd) MapWindowPoints(hwnd, t->hwnd, &p, 1);
+	POINT s = p;
+	ClientToScreen(t->hwnd, &s);
+	SetCapture(t->hwnd);
+	t->tracking = false;
+	t->long_fired = t->panning = false;
+	t->drag_scroll = 0;
+	t->pan_btn = btn;
+	t->press_at = p;
+	t->press_scr = s;
+	t->drag_last = s;
+	t->pan_time = wh_now_ns();
+	return true;
+}
+
+static bool aux_mouse_up(node *n, HWND hwnd, LPARAM lp, uint8_t btn) {
+	if (GetCapture() != hwnd || n->pan_btn != btn) return false;
+	bool panning = n->panning;
+	n->panning = false;
+	n->drag_scroll = 0;
+	n->releasing = true;
+	ReleaseCapture();
+	n->releasing = false;
+	POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, s = p;
+	ClientToScreen(hwnd, &s);
+	if (panning) {
+		pan(n, AK_GESTURE_STATE_ENDED, p, s);
+		if (btn == AK_POINTER_BUTTON_SECONDARY) n->sec_pan_suppress_menu = true;
+		return true;
+	}
+	return false;
+}
 
 // scroll_around is the scroll view n is in (a list's row's: the list).
 static node *scroll_around(node *n) {
@@ -1121,10 +1171,14 @@ static void mouse_down(node *n, HWND hwnd, LPARAM lp) {
 	if (n->disabled) return;
 	bool armed = wh_list_arm(n, hwnd, lp);  // a row of a list whose rows move: a drag lifts it
 	bool hand = wh_zoom_hand(n);            // a zoomed Scroll: a drag moves its content
-	if (!wh_tracks_press(n) && !wh_draggable(n) && !pans(n) && !armed && !hand) return;
+	if (!wh_tracks_press(n) && !wh_draggable(n) && !pans_button(n, AK_POINTER_BUTTON_PRIMARY) && !armed && !hand) {
+		aux_mouse_down(n->parent, hwnd, lp, AK_POINTER_BUTTON_PRIMARY);
+		return;
+	}
 	SetCapture(hwnd);
 	n->tracking = wh_tracks_press(n);
 	n->long_fired = n->panning = false;
+	n->pan_btn = AK_POINTER_BUTTON_PRIMARY;
 	n->press_at = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
 	n->press_scr = n->press_at;
 	ClientToScreen(hwnd, &n->press_scr);
@@ -1141,7 +1195,8 @@ static void mouse_move(node *n, HWND hwnd, WPARAM wp, LPARAM lp) {
 		TrackMouseEvent(&t);
 		if (!wh_draws_states(n)) wh_redraw(n);
 	}
-	if (GetCapture() != hwnd || !(wp & MK_LBUTTON)) return;
+	WPARAM need = n->pan_btn == AK_POINTER_BUTTON_SECONDARY ? MK_RBUTTON : n->pan_btn == AK_POINTER_BUTTON_MIDDLE ? MK_MBUTTON : MK_LBUTTON;
+	if (GetCapture() != hwnd || !(wp & need)) return;
 	POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, s = p;
 	ClientToScreen(hwnd, &s);
 	if (wh_list_lifted(n)) {
@@ -1161,12 +1216,12 @@ static void mouse_move(node *n, HWND hwnd, WPARAM wp, LPARAM lp) {
 	int dpi = wh_dpi_of(n);
 	int dx = abs(s.x - n->press_scr.x), dy = abs(s.y - n->press_scr.y);
 	bool is_far = dx > wh_system_metric(SM_CXDRAG, dpi) || dy > wh_system_metric(SM_CYDRAG, dpi);
-	if (is_far && wh_draggable(n)) {
+	if (is_far && n->pan_btn == AK_POINTER_BUTTON_PRIMARY && wh_draggable(n)) {
 		wh_list_disarm(n);
 		wh_start_drag(n, hwnd);
 		return;
 	}
-	if (pans(n)) {
+	if (pans_button(n, n->pan_btn)) {
 		// It pans once the pointer is PanMinDistance away (else the
 		// system's drag distance), along PanAxis: moved first along the
 		// other axis, the drag is the scroll view's around it.
@@ -1174,9 +1229,9 @@ static void mouse_move(node *n, HWND hwnd, WPARAM wp, LPARAM lp) {
 		bool begins = n->pan_min > 0 ? (float)hypot(dx, dy) >= min : is_far;
 		if (begins) {
 			wh_list_disarm(n);
-			wh_cancel_press(n);
+			if (n->pan_btn == AK_POINTER_BUTTON_PRIMARY) wh_cancel_press(n);
 			bool along = n->pan_axis == AK_PAN_AXIS_HORIZONTAL ? dx >= dy : n->pan_axis == AK_PAN_AXIS_VERTICAL ? dy >= dx : true;
-			node *sc = scroll_around(n);
+			node *sc = n->pan_btn == AK_POINTER_BUTTON_PRIMARY ? scroll_around(n) : NULL;
 			if (!along) {
 				n->drag_scroll = sc ? sc->id : 0;
 				drag_scroll_by(n, s);
@@ -1189,7 +1244,7 @@ static void mouse_move(node *n, HWND hwnd, WPARAM wp, LPARAM lp) {
 			pan(n, AK_GESTURE_STATE_BEGAN, p, s);
 			return;
 		}
-	} else if (is_far && wh_list_lift(n, s)) {
+	} else if (is_far && n->pan_btn == AK_POINTER_BUTTON_PRIMARY && wh_list_lift(n, s)) {
 		return;  // its row lifted: the list has the drag
 	}
 	if (n->tracking) {
@@ -1385,15 +1440,35 @@ LRESULT wh_view_message(node *n, HWND hwnd, UINT m, WPARAM wp, LPARAM lp, bool *
 	case WM_CAPTURECHANGED:
 		if (wh_list_capture_lost(n, (HWND)lp)) return 0;  // a row lifted: put back
 		if (n->tracking && (HWND)lp != hwnd && !n->releasing) wh_cancel_press(n);
+		if (n->panning && (HWND)lp != hwnd && !n->releasing) {
+			n->panning = false;
+			POINT p = n->drag_last;
+			ScreenToClient(hwnd, &p);
+			pan(n, AK_GESTURE_STATE_CANCELLED, p, n->drag_last);
+		}
 		if ((HWND)lp != hwnd && !n->releasing) n->drag_scroll = 0;
 		return 0;
+	case WM_MBUTTONDOWN:
+		if (aux_mouse_down(n, hwnd, lp, AK_POINTER_BUTTON_MIDDLE)) return 0;
+		break;
+	case WM_MBUTTONUP:
+		if (aux_mouse_up(n, hwnd, lp, AK_POINTER_BUTTON_MIDDLE)) return 0;
+		break;
+	case WM_RBUTTONDOWN:
+		if (aux_mouse_down(n, hwnd, lp, AK_POINTER_BUTTON_SECONDARY)) return 0;
+		break;
 	case WM_RBUTTONUP:
+		if (aux_mouse_up(n, hwnd, lp, AK_POINTER_BUTTON_SECONDARY)) return 0;
 		if (wh_pressable(n)) {
 			secondary_click(n, hwnd);
 			return 0;
 		}
 		break;
 	case WM_CONTEXTMENU:
+		if (n->sec_pan_suppress_menu) {
+			n->sec_pan_suppress_menu = false;
+			return 0;
+		}
 		if (!n->menu.n && wh_actions_menu(n, hwnd, lp)) return 0;  // its screen reader actions
 		if (wh_pressable(n)) {
 			secondary_click(n, hwnd);

@@ -101,7 +101,13 @@ static inline void fuzz_events(ak_uitest *a, int n) {
 		ev.env = f->env;
 		if (fuzz_n(2)) ev.env.width = (float)fuzz_float(), ev.env.height = (float)fuzz_float();
 		if (fuzz_n(4) == 0) ev.env.font_scale = (float)fuzz_float(), ev.env.scale = (float)fuzz_float();
-		ev.g = (ak_gesture){(uint8_t)fuzz_n(6), (float)fuzz_float(), (float)fuzz_float(), (float)fuzz_float(), (float)fuzz_float(), (float)fuzz_float(), (float)fuzz_float(), (float)fuzz_float(), (float)fuzz_float()};
+		ev.g = (ak_gesture){
+			.state = (uint8_t)fuzz_n(6), .button = (uint8_t)fuzz_n(5),
+			.x = (float)fuzz_float(), .y = (float)fuzz_float(),
+			.translation_x = (float)fuzz_float(), .translation_y = (float)fuzz_float(),
+			.velocity_x = (float)fuzz_float(), .velocity_y = (float)fuzz_float(),
+			.scale = (float)fuzz_float(), .rotation = (float)fuzz_float(),
+		};
 		ak_event_append(&b, &ev);
 		ak_ui_dispatch(b.data, b.len);
 		if (fuzz_n(8) == 0) ak_ui_flush();

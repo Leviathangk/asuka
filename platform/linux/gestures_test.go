@@ -88,3 +88,71 @@ func TestMoveRowKeys(t *testing.T) {
 	shows(t, d["down"], "Alt+Down", []string{"Order: Apple Cherry Banana Date Elderberry Fig", "Last: 1 to 2"})
 	shows(t, d["up"], "Alt+Up twice", []string{"Order: Banana Apple Cherry Date Elderberry Fig", "Last: 1 to 0"})
 }
+
+// PanButtons with real X11 input (XTest): nested views route left-drag
+// to the inner Board and middle-drag to the outer Viewport without
+// stealing primary gestures, and Gesture.button reports which button
+// produced the pan.
+func TestPanButtons(t *testing.T) {
+	onLinux(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "app")
+	buildApp(t, `
+component Demo {
+  state painted = 0
+  state panned = 0
+  state multi = "none"
+  Column {
+    padding: 16
+    gap: 16
+    Row {
+      gap: 12
+      align: .center
+      View {
+        width: 160
+        height: 80
+        background: .secondaryBackground
+        panButtons: [.middle]
+        on pan(g) { if g.state == .ended && g.button == .middle { panned += 1 } }
+        View {
+          grow: 1
+          justify: .center
+          align: .center
+          on pan(g) { if g.state == .ended && g.button == .primary { painted += 1 } }
+          Text("Board")
+        }
+      }
+      Text("Paint {painted} Pan {panned}")
+    }
+    Row {
+      gap: 12
+      align: .center
+      View {
+        width: 160
+        height: 80
+        background: .secondaryBackground
+        justify: .center
+        align: .center
+        panButtons: [.primary, .middle, .secondary]
+        on pan(g) { if g.state == .ended { multi = "{g.button}" } }
+        Text("Multi")
+      }
+      Text("Multi {multi}")
+    }
+  }
+}
+
+app { Demo() }
+`, exe)
+	d := script(t, dir, exe,
+		"drag:Board,50,0", "wait:300ms", "snap:board_primary",
+		"mdrag:Board,50,0", "wait:300ms", "snap:board_middle",
+		"rdrag:Board,50,0", "wait:300ms", "snap:board_right",
+		"mdrag:Multi,50,0", "wait:300ms", "snap:multi_middle",
+		"rdrag:Multi,50,0", "wait:300ms", "snap:multi_right")
+	shows(t, d["board_primary"], "left drag on nested Board", []string{"Paint 1 Pan 0"})
+	shows(t, d["board_middle"], "middle drag on nested Board reaches Viewport", []string{"Paint 1 Pan 1"})
+	shows(t, d["board_right"], "right drag on nested Board ignored", []string{"Paint 1 Pan 1"})
+	shows(t, d["multi_middle"], "middle drag on Multi", []string{"Multi middle"})
+	shows(t, d["multi_right"], "right drag on Multi", []string{"Multi secondary"})
+}

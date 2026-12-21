@@ -47,7 +47,7 @@ test("encodes the golden events", () => {
     locale: "en_US", timeZone: "Asia/Shanghai", languages: "en-US,zh-Hans", firstWeekday: 2, hourCycle: 24,
     posture: 2, foldX: 397, foldY: 0, foldWidth: 8, foldHeight: 874, multipleWindows: true,
   });
-  const pan = Object.assign(gesture(), { state: GestureState.Changed, x: 10, y: 20, translationX: 5, translationY: -3, velocityX: 100, velocityY: -50, scale: 1, rotation: 0.5 });
+  const pan = Object.assign(gesture(), { state: GestureState.Changed, x: 10, y: 20, translationX: 5, translationY: -3, velocityX: 100, velocityY: -50, scale: 1, rotation: 0.5, button: 2 });
   const events = [
     Events.press(7),
     Events.textChanged(7, "hé"),

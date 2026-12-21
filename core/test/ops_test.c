@@ -275,7 +275,7 @@ static uint32_t golden_events(ak_event *evs) {
 		.time_zone = AK_STR("Asia/Shanghai"), .languages = AK_STR("en-US,zh-Hans"), .first_weekday = 2, .hour_cycle = 24,
 		.posture = AK_POSTURE_BOOK, .fold_x = 397, .fold_width = 8, .fold_height = 874, .multiple_windows = true,
 	}};
-	evs[n++] = (ak_event){.id = 11, .kind = AK_EVENT_PAN, .g = {.state = AK_GESTURE_STATE_CHANGED, .x = 10, .y = 20,
+	evs[n++] = (ak_event){.id = 11, .kind = AK_EVENT_PAN, .g = {.state = AK_GESTURE_STATE_CHANGED, .button = AK_POINTER_BUTTON_MIDDLE, .x = 10, .y = 20,
 		.translation_x = 5, .translation_y = -3, .velocity_x = 100, .velocity_y = -50, .scale = 1, .rotation = 0.5f}};
 	evs[n++] = (ak_event){.id = 12, .kind = AK_EVENT_NATIVE, .s = AK_STR("\x01\x02\x03")};
 	evs[n++] = (ak_event){.id = 13, .kind = AK_EVENT_DOUBLE_TAP, .x = 4, .y = 5.5};

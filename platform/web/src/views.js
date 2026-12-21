@@ -92,6 +92,10 @@ const view = {
         n.panSimultaneous = !!v;
         h.interaction.panConfig(n);
         break;
+      case P.View.PanButtons:
+        n.panButtons = v;
+        h.interaction.panConfig(n);
+        break;
     }
   },
   measure() { return [0, 0]; },

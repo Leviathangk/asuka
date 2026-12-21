@@ -734,6 +734,10 @@ class AsukaGestures(private val rt: AsukaRuntime, private val id: Int, context: 
     var minDistance = 0f
     /** PanSimultaneous: the scroll views around it follow the drag too. */
     var simultaneous = false
+    /** PanButtons: bitmask of accepted pointer buttons (1 primary, 2 secondary, 4 middle; default 1). */
+    var buttons = 1
+    private var panButton = AsukaPointerButton.PRIMARY
+    private var panAccepted = false
     // This touch's way is decided: along the pan's axis (its parent kept
     // from taking it), or not (left to what's around it).
     private var decided = false
@@ -846,8 +850,18 @@ class AsukaGestures(private val rt: AsukaRuntime, private val id: Int, context: 
         }
     })
 
+    private fun pointerButton(e: MotionEvent): Int {
+        val bs = e.buttonState
+        if (bs == 0) return AsukaPointerButton.PRIMARY // touch screen
+        if ((bs and MotionEvent.BUTTON_TERTIARY) != 0) return AsukaPointerButton.MIDDLE
+        if ((bs and MotionEvent.BUTTON_SECONDARY) != 0) return AsukaPointerButton.SECONDARY
+        if ((bs and MotionEvent.BUTTON_PRIMARY) != 0) return AsukaPointerButton.PRIMARY
+        return -1
+    }
+
     private fun send(kind: Int, state: Int, x: Float, y: Float, tx: Float, ty: Float, vx: Float, vy: Float, s: Float) {
-        val g = AsukaGesture(state, x / d, y / d, tx / d, ty / d, vx / d, vy / d, s)
+        val btn = if (kind == AsukaEventKind.PAN) panButton else AsukaPointerButton.PRIMARY
+        val g = AsukaGesture(state, x / d, y / d, tx / d, ty / d, vx / d, vy / d, s, button = btn)
         rt.emit(id, kind) { if (kind == AsukaEventKind.PAN) AsukaEvents.pan(id, g) else AsukaEvents.pinch(id, g) }
     }
 
@@ -869,7 +883,10 @@ class AsukaGestures(private val rt: AsukaRuntime, private val id: Int, context: 
         if (rotate) trackRotate(v, e)
         if (swipe) flinger.onTouchEvent(e)
         if (pan) trackPan(v, e)
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) return !v.isClickable // keep getting this touch's events
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (pan && !panAccepted && !pinch && !rotate && !swipe) return false
+            return !v.isClickable // keep getting this touch's events
+        }
         return panning || scaling || rotating
     }
 
@@ -890,9 +907,12 @@ class AsukaGestures(private val rt: AsukaRuntime, private val id: Int, context: 
                 downY = e.rawY
                 panning = false
                 decided = false
-                refused = false
+                val btn = pointerButton(e)
+                panAccepted = btn >= 0 && (buttons and (1 shl btn)) != 0
+                refused = !panAccepted
+                if (panAccepted) panButton = btn
                 velocity?.recycle()
-                velocity = VelocityTracker.obtain().also { it.addMovement(e) }
+                velocity = if (panAccepted) VelocityTracker.obtain().also { it.addMovement(e) } else null
             }
             MotionEvent.ACTION_MOVE -> moved(v, e, e.x, e.y)
             MotionEvent.ACTION_UP -> ended(e, e.x, e.y, AsukaGestureState.ENDED)
@@ -994,12 +1014,13 @@ fun AsukaRuntime.listenGesture(n: AsukaNode, event: Int) {
     }
 }
 
-/** PanAxis, PanMinDistance, PanSimultaneous: how the view's pan begins. */
+/** PanAxis, PanMinDistance, PanSimultaneous, PanButtons: how the view's pan begins. */
 fun AsukaRuntime.panConfig(n: AsukaNode) {
     val g = n.gestures ?: return
     g.axis = (n.props[AsukaProp.View.PAN_AXIS] as? Int) ?: AsukaPanAxis.BOTH
     g.minDistance = (((n.props[AsukaProp.View.PAN_MIN_DISTANCE] as? Double) ?: 0.0) * density).toFloat()
     g.simultaneous = n.props[AsukaProp.View.PAN_SIMULTANEOUS] == true
+    g.buttons = ((n.props[AsukaProp.View.PAN_BUTTONS] as? Long)?.toInt()) ?: 1
 }
 
 // Animation: between AnimateBegin and AnimateEnd, frames, opacity and

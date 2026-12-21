@@ -363,10 +363,11 @@ struct Environment {
 // ---- Interaction ----
 
 /// A pan's, a pinch's or a rotation's progress, in points: x and y are
-/// where the touch is in the view, the translation how far it moved
-/// since it began, the velocity in points per second, scale a pinch's
-/// since it began (1 otherwise), rotation two fingers' turn since they
-/// began, in radians clockwise.
+/// where the touch or pointer is in the view, the translation how far it
+/// moved since it began, the velocity in points per second, scale a
+/// pinch's since it began (1 otherwise), rotation two fingers' turn
+/// since they began, in radians clockwise, button the pointer button
+/// that started it (.primary for touch).
 struct Gesture {
   state: GestureState = .began
   x: float = 0
@@ -377,6 +378,7 @@ struct Gesture {
   velocityY: float = 0
   scale: float = 1
   rotation: float = 0
+  button: PointerButton = .primary
 }
 
 /// A part of the screen a test looks in: app.in(.bottomToolbar).tap("Star")

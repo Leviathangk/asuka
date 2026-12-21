@@ -1540,8 +1540,8 @@ void ak_fake_hover_move(ak_fake *f, ak_fake_view *v, float x, float y) {
 	if (listening(f, v, AK_EVENT_HOVER_MOVE)) ak_fake_dispatch(f, &(ak_event){.id = v->id, .kind = AK_EVENT_HOVER_MOVE, .x = x, .y = y});
 }
 
-static void pan_event(ak_fake *f, ak_fake_view *v, uint8_t state, float dx, float dy) {
-	ak_gesture g = {.state = state, .x = v->frame[2] / 2 + dx, .y = v->frame[3] / 2 + dy, .translation_x = dx, .translation_y = dy, .scale = 1};
+static void pan_event(ak_fake *f, ak_fake_view *v, uint8_t state, float dx, float dy, uint8_t button) {
+	ak_gesture g = {.state = state, .button = button, .x = v->frame[2] / 2 + dx, .y = v->frame[3] / 2 + dy, .translation_x = dx, .translation_y = dy, .scale = 1};
 	ak_fake_dispatch(f, &(ak_event){.id = v->id, .kind = AK_EVENT_PAN, .g = g});
 }
 
@@ -1566,9 +1566,15 @@ static void scroll_by(ak_fake *f, ak_fake_view *v, float dx, float dy) {
 	}
 }
 
-void ak_fake_drag(ak_fake *f, ak_fake_view *v, float dx, float dy) {
+static int64_t pan_buttons_of(const ak_fake_view *v) {
+	const ak_value *p = ak_fake_prop_of(v, AK_PROP_VIEW_PAN_BUTTONS);
+	return p ? p->i : 1;
+}
+
+void ak_fake_drag_button(ak_fake *f, ak_fake_view *v, float dx, float dy, uint8_t button) {
+	int64_t bit = button <= 2 ? (INT64_C(1) << button) : 0;
 	ak_fake_view *p = v;
-	while (p && !ak_fake_listens(p, AK_EVENT_PAN)) p = p->parent;
+	while (p && (!ak_fake_listens(p, AK_EVENT_PAN) || !(pan_buttons_of(p) & bit))) p = p->parent;
 	float adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
 	bool pan = p != NULL;
 	if (pan) {
@@ -1580,13 +1586,17 @@ void ak_fake_drag(ak_fake *f, ak_fake_view *v, float dx, float dy) {
 		else if (axis == AK_PAN_AXIS_VERTICAL && adx > ady) pan = false;
 	}
 	if (pan) {
-		pan_event(f, p, AK_GESTURE_STATE_BEGAN, 0, 0);
-		pan_event(f, p, AK_GESTURE_STATE_CHANGED, dx, dy);
-		if (ak_fake_bool(p, AK_PROP_VIEW_PAN_SIMULTANEOUS)) scroll_by(f, p->parent, dx, dy);
-		pan_event(f, p, AK_GESTURE_STATE_ENDED, dx, dy);
+		pan_event(f, p, AK_GESTURE_STATE_BEGAN, 0, 0, button);
+		pan_event(f, p, AK_GESTURE_STATE_CHANGED, dx, dy, button);
+		if (button == AK_POINTER_BUTTON_PRIMARY && ak_fake_bool(p, AK_PROP_VIEW_PAN_SIMULTANEOUS)) scroll_by(f, p->parent, dx, dy);
+		pan_event(f, p, AK_GESTURE_STATE_ENDED, dx, dy, button);
 		return;
 	}
-	scroll_by(f, v, dx, dy);
+	if (button == AK_POINTER_BUTTON_PRIMARY) scroll_by(f, v, dx, dy);
+}
+
+void ak_fake_drag(ak_fake *f, ak_fake_view *v, float dx, float dy) {
+	ak_fake_drag_button(f, v, dx, dy, AK_POINTER_BUTTON_PRIMARY);
 }
 
 bool ak_fake_move_row(ak_fake *f, ak_fake_view *list, int64_t from, int64_t to) {

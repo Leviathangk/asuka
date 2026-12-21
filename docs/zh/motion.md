@@ -396,6 +396,7 @@ component Spinner {
 - `velocityX`、`velocityY`：拖动的速度，单位为点每秒。
 - `scale`：捏合开始以来的缩放比例（拖动时为 1）。
 - `rotation`：旋转开始以来转过的角度，单位为弧度，顺时针方向。
+- `button`：触发手势的指针按键（`PointerButton`）：`.primary`（鼠标左键，以及触摸）、`.secondary`（右键）或 `.middle`（中键）。
 
 被拖动的视图通过变换跟随手指，松手后弹回原位：
 
@@ -484,11 +485,12 @@ component Post {
 
 ### 哪些拖动算拖动手势
 
-有三个键决定拖动手势怎样被识别，作用类似 React Native Gesture Handler 的 `activeOffsetX` 和 `simultaneousWithExternalGesture`：
+有四个键决定拖动手势怎样被识别，作用类似 React Native Gesture Handler 的 `activeOffsetX` 和 `simultaneousWithExternalGesture`：
 
 - `panAxis: .horizontal`（或 `.vertical`）：只有沿这个方向的拖动才算。先沿另一个方向移动的拖动会交给外层，所以一行能横向拖动，所在的列表照样能上下滚动。
 - `panMinDistance`：拖动要移动多少点之后才开始（不设置时用平台的触摸阈值）。
 - `panWithScroll: true`：拖动手势和外层的滚动视图一起跟随这次拖动，而不是由拖动手势独占触摸（比如一个拖动时也滚动内容的面板把手）。
+- `panButtons`：哪些指针按键（`PointerButton`）可以触发拖动（默认为 `[.primary]`，触摸始终算主键）。在桌面端或浏览器里，设为 `[.middle]` 可以让外层视口响应鼠标中键拖动，而不会抢走子视图的左键拖动；设为 `[.primary, .middle]` 则在同一个视图里处理两种拖动，通过 `g.button` 区分；设为 `[]` 则关闭拖动。
 
 ```asuka
 component SwipeCard {

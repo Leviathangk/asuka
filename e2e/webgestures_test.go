@@ -104,6 +104,9 @@ component Zoom {
 
 component Pan {
   state pans = 0
+  state painted = 0
+  state vpPanned = 0
+  state lastBtn = "none"
 
   Column {
     padding: 16
@@ -117,6 +120,28 @@ component Pan {
       on pan(g) { if g.state == .ended { pans += 1 } }
     }
     Text("pans {pans}")
+    View {
+      height: 100
+      background: .secondaryBackground
+      panButtons: [.middle]
+      on pan(g) {
+        if g.state == .ended {
+          vpPanned += 1
+          lastBtn = "{g.button}"
+        }
+      }
+      View {
+        height: 100
+        label: "Board"
+        on pan(g) {
+          if g.state == .ended {
+            painted += 1
+            lastBtn = "{g.button}"
+          }
+        }
+      }
+    }
+    Text("board {painted} vp {vpPanned} btn {lastBtn}")
   }
 }
 `
@@ -137,18 +162,23 @@ func gestMouse(t *testing.T, d *devtools, typ string, x, y float64, extra map[st
 	}
 }
 
-// gestDrag presses at x0, y0, moves to x1, y1 in steps and lets go.
-func gestDrag(t *testing.T, d *devtools, x0, y0, x1, y1 float64) {
+// gestDragButton presses button ("left", "middle", "right") at x0, y0, moves to x1, y1 in steps and lets go.
+func gestDragButton(t *testing.T, d *devtools, button string, buttons int, x0, y0, x1, y1 float64) {
 	t.Helper()
 	gestMouse(t, d, "mouseMoved", x0, y0, nil)
-	gestMouse(t, d, "mousePressed", x0, y0, map[string]any{"buttons": 1})
+	gestMouse(t, d, "mousePressed", x0, y0, map[string]any{"button": button, "buttons": buttons})
 	const steps = 12
 	for i := 1; i <= steps; i++ {
 		f := float64(i) / steps
-		gestMouse(t, d, "mouseMoved", x0+(x1-x0)*f, y0+(y1-y0)*f, map[string]any{"button": "left", "buttons": 1})
+		gestMouse(t, d, "mouseMoved", x0+(x1-x0)*f, y0+(y1-y0)*f, map[string]any{"button": button, "buttons": buttons})
 		time.Sleep(16 * time.Millisecond)
 	}
-	gestMouse(t, d, "mouseReleased", x1, y1, nil)
+	gestMouse(t, d, "mouseReleased", x1, y1, map[string]any{"button": button})
+}
+
+// gestDrag presses at x0, y0, moves to x1, y1 in steps and lets go.
+func gestDrag(t *testing.T, d *devtools, x0, y0, x1, y1 float64) {
+	gestDragButton(t, d, "left", 1, x0, y0, x1, y1)
 }
 
 // gestClick clicks at x, y, the click count the system would give it (2: a double click's second).
@@ -278,5 +308,17 @@ func TestGesturesWeb(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if b := gestBody(d); !strings.Contains(b, "pans 1") {
 		t.Errorf("a vertical or short drag panned: %q", b)
+	}
+
+	// Nested panButtons: left drag paints Board, middle drag bypasses Board and pans outer viewport.
+	x, y = gestAt(t, d, "Board")
+	gestDragButton(t, d, "left", 1, x-40, y, x+40, y)
+	waitText(t, d, "board 1 vp 0 btn primary")
+	gestDragButton(t, d, "middle", 4, x-40, y, x+40, y)
+	waitText(t, d, "board 1 vp 1 btn middle")
+	gestDragButton(t, d, "right", 2, x-40, y, x+40, y)
+	time.Sleep(200 * time.Millisecond)
+	if b := gestBody(d); !strings.Contains(b, "board 1 vp 1 btn middle") {
+		t.Errorf("a right drag panned when neither view accepts secondary: %q", b)
 	}
 }

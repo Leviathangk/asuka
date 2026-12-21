@@ -38,14 +38,17 @@ import AsukaOps
     var dropAccept: [String] = []
     /// DragItems: it's draggable.
     var dragItems: [AsukaItem] = []
-    /// Its NSPanGestureRecognizer (Pan, Swipe), and how it begins: along
-    /// PanAxis only, past PanMinDistance, alongside other recognizers
-    /// (PanSimultaneous). live: the pan under way was reported as begun.
-    var panGesture: NSPanGestureRecognizer?
+    /// Its NSPanGestureRecognizers (Pan, Swipe), one per accepted button
+    /// (AppKit's buttonMask requires every bit in it at once: 1 primary, 2
+    /// secondary, 4 middle), and how they begin: along PanAxis only, past
+    /// PanMinDistance, alongside other recognizers (PanSimultaneous).
+    /// panActive is the recognizer whose pan is live (reported as begun).
+    var panButtons: Int = 1
+    var panGestures: [Int: NSPanGestureRecognizer] = [:]
     var panAxis = AsukaPanAxis.both
     var panMinDistance: CGFloat = 0
     var panSimultaneous = false
-    var panLive = false
+    var panActive: ObjectIdentifier?
     /// The last mouse move reported (HoverMove), by its time: the area's
     /// owner and the first responder may both see it.
     var movedAt: TimeInterval = -1
@@ -134,11 +137,7 @@ let asukaDragDistance: CGFloat = 3
         case .pan, .swipe:
             // A swipe is a quick pan (a drag with the mouse) or a trackpad's
             // flick (Gestures.swift).
-            guard x.panGesture == nil else { return }
-            let g = NSPanGestureRecognizer(target: visual, action: #selector(AsukaVisual.panned(_:)))
-            g.delegate = visual
-            add(g)
-            x.panGesture = g
+            syncPanGestures(n)
         case .hover, .hoverMove:
             listenHover(n)
         case .pinch:
@@ -149,6 +148,29 @@ let asukaDragDistance: CGFloat = 3
             add(NSRotationGestureRecognizer(target: visual, action: #selector(AsukaVisual.rotated(_:))))
         default:
             break
+        }
+    }
+
+    /// Keeps n's view's pan recognizers in step with PanButtons (one per
+    /// bit: AppKit's buttonMask requires every bit in it at once).
+    func syncPanGestures(_ n: AsukaNode) {
+        guard n.kind == .view, let v = n.view else { return }
+        let x = ix(n)
+        let want = (n.listening(.pan) || n.listening(.swipe)) ? x.panButtons : 0
+        for (mask, g) in x.panGestures where (want & mask) == 0 {
+            v.removeGestureRecognizer(g)
+            x.panGestures.removeValue(forKey: mask)
+        }
+        for mask in [1, 2, 4] where (want & mask) != 0 && x.panGestures[mask] == nil {
+            let g = NSPanGestureRecognizer(target: visual, action: #selector(AsukaVisual.panned(_:)))
+            g.buttonMask = mask
+            // Primary: let the view see mouseDown for Pressed; secondary keeps
+            // its delay so a right-drag wins over the view's context menu.
+            g.delaysPrimaryMouseButtonEvents = false
+            g.delaysOtherMouseButtonEvents = false
+            g.delegate = visual
+            v.addGestureRecognizer(g)
+            x.panGestures[mask] = g
         }
     }
 
@@ -461,7 +483,7 @@ let asukaDragDistance: CGFloat = 3
     func interactionJSON(_ n: AsukaNode, _ d: inout [String: Any]) {
         guard let x = n.interaction, let v = n.view else { return }
         var j: [String: Any] = ["hovered": x.hovered, "dropAccept": x.dropAccept, "dragItems": x.dragItems.count,
-                                "pan": x.panGesture != nil, "registeredTypes": v.registeredDraggedTypes.count,
+                                "pan": !x.panGestures.isEmpty, "panButtons": x.panButtons, "registeredTypes": v.registeredDraggedTypes.count,
                                 "panAxis": Int(x.panAxis.rawValue), "panMinDistance": Double(x.panMinDistance), "panSimultaneous": x.panSimultaneous,
                                 "recognizers": v.gestureRecognizers.map { String(describing: type(of: $0)) }]
         if let a = x.hoverArea {

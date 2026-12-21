@@ -163,7 +163,7 @@ func HeightClassOf(h float32) SizeClass {
 // view (velocity in points per second).
 //
 // Wire format: u8 state; f32 x, y, translation x, y, velocity x, y,
-// scale, rotation.
+// scale, rotation; u8 button.
 type Gesture struct {
 	State                      GestureState
 	X, Y                       float32
@@ -171,6 +171,7 @@ type Gesture struct {
 	VelocityX, VelocityY       float32
 	Scale                      float32
 	Rotation                   float32 // a rotation's, in radians clockwise since it began
+	Button                     PointerButton
 }
 
 // Event is something a host reports.
@@ -256,6 +257,7 @@ func AppendEvent(buf []byte, e *Event) []byte {
 		for _, f := range [...]float32{g.X, g.Y, g.TranslationX, g.TranslationY, g.VelocityX, g.VelocityY, g.Scale, g.Rotation} {
 			buf = le.AppendUint32(buf, math.Float32bits(f))
 		}
+		buf = append(buf, byte(g.Button))
 	case PBytes:
 		buf = le.AppendUint32(buf, uint32(len(e.Bytes)))
 		buf = append(buf, e.Bytes...)
@@ -302,6 +304,7 @@ func DecodeEvent(data []byte) (Event, error) {
 		for _, f := range [...]*float32{&g.X, &g.Y, &g.TranslationX, &g.TranslationY, &g.VelocityX, &g.VelocityY, &g.Scale, &g.Rotation} {
 			*f = r.f32()
 		}
+		g.Button = PointerButton(r.u8())
 	case PBytes:
 		e.Bytes = append([]byte(nil), r.bytes()...)
 	default:

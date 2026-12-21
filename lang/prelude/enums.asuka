@@ -308,6 +308,12 @@ enum PanAxis {
   vertical
 }
 
+enum PointerButton {
+  primary
+  secondary
+  middle
+}
+
 enum Cursor {
   auto
   arrow

@@ -27,7 +27,8 @@
 
 typedef struct {
 	bool active, denied;
-	double x0, y0;  // where it began, in the view
+	uint8_t button;  // AK_POINTER_BUTTON_*
+	double x0, y0;   // where it began, in the view
 	double last_dx, last_dy, last_t;
 	double vx, vy;
 } pan_state;
@@ -37,10 +38,12 @@ struct events {
 	GtkEventController *motion, *key, *wheel;
 	bool pressed_on, hovered, moves;
 	bool doubled;          // this click is a double's: no Press
+	bool sec_panned;       // a secondary-button drag became a pan: no context menu on release
 	guint press_timer;     // a Press waiting for a double click that may come
 	int32_t pan_axis;      // PanAxis
 	float pan_min;         // PanMinDistance (0: 8 points)
 	bool pan_simultaneous;  // PanSimultaneous
+	int32_t pan_buttons;   // PanButtons bitmask (1 primary, 2 secondary, 4 middle; default 1)
 	pan_state pan;
 	bool zoom_began, rot_began;
 	double rot_start;
@@ -53,6 +56,7 @@ static events *ev_of(node *n) {
 	if (!n->events) {
 		n->events = calloc(1, sizeof *n->events);
 		if (!n->events) abort();
+		n->events->pan_buttons = 1;
 	}
 	return n->events;
 }
@@ -225,7 +229,17 @@ static void on_long(GtkGestureLongPress *g, double x, double y, node *n) {
 static void on_secondary(GtkGestureClick *g, int count, double x, double y, node *n) {
 	(void)g;
 	(void)count;
+	events *e = ev_of(n);
+	e->sec_panned = false;
+	if (e->drag && (e->pan_buttons & 2)) return;  // secondary pan may start: wait for release
 	long_press(n, x, y);
+}
+
+static void on_secondary_released(GtkGestureClick *g, int count, double x, double y, node *n) {
+	(void)g;
+	(void)count;
+	events *e = ev_of(n);
+	if (e->drag && (e->pan_buttons & 2) && !e->pan.active && !e->sec_panned) long_press(n, x, y);
 }
 
 // listen_long_press: a held press, or a secondary click (a mouse's right
@@ -241,12 +255,14 @@ void lx_listen_long_press(node *n) {
 	e->secondary = r;
 	gtk_gesture_single_set_button((GtkGestureSingle *)r, 3);
 	lx_connect(n, r, "pressed", G_CALLBACK(on_secondary));
+	lx_connect(n, r, "released", G_CALLBACK(on_secondary_released));
 	gtk_widget_add_controller(n->widget, (GtkEventController *)r);
 }
 
 static void emit_pan(node *n, int state, double dx, double dy) {
 	pan_state *p = &ev_of(n)->pan;
 	ak_gesture g = {.state = (uint8_t)state,
+		.button = p->button,
 		.x = (float)(p->x0 + dx),
 		.y = (float)(p->y0 + dy),
 		.translation_x = (float)dx,
@@ -274,9 +290,33 @@ static void maybe_swipe(node *n, double vx, double vy) {
 	if (dir) lx_emit(n, (ak_event){.kind = AK_EVENT_SWIPE, .i = dir});
 }
 
+// gtk_pointer_button maps a GTK button (0 touch, 1 left, 2 middle, 3 right)
+// to AK_POINTER_BUTTON_* (-1: unrecognized).
+static int gtk_pointer_button(guint b) {
+	if (b == 0 || b == 1) return AK_POINTER_BUTTON_PRIMARY;
+	if (b == 3) return AK_POINTER_BUTTON_SECONDARY;
+	if (b == 2) return AK_POINTER_BUTTON_MIDDLE;
+	return -1;
+}
+
+static void update_drag_button(events *e) {
+	if (!e->drag) return;
+	guint b = 0;
+	if (e->pan_buttons == 1) b = 1;
+	else if (e->pan_buttons == 2) b = 3;
+	else if (e->pan_buttons == 4) b = 2;
+	gtk_gesture_single_set_button((GtkGestureSingle *)e->drag, b);
+}
+
 static void on_drag_begin(GtkGestureDrag *g, double x, double y, node *n) {
-	(void)g;
-	ev_of(n)->pan = (pan_state){.x0 = x, .y0 = y, .last_t = lx_now()};
+	events *e = ev_of(n);
+	int pb = gtk_pointer_button(gtk_gesture_single_get_current_button((GtkGestureSingle *)g));
+	if (pb < 0 || !(e->pan_buttons & (1 << pb))) {
+		e->pan = (pan_state){.denied = true};
+		gtk_gesture_set_state((GtkGesture *)g, GTK_EVENT_SEQUENCE_DENIED);
+		return;
+	}
+	e->pan = (pan_state){.button = (uint8_t)pb, .x0 = x, .y0 = y, .last_t = lx_now()};
 }
 
 static void on_drag_update(GtkGestureDrag *g, double dx, double dy, node *n) {
@@ -286,7 +326,7 @@ static void on_drag_update(GtkGestureDrag *g, double dx, double dy, node *n) {
 	if (p->denied) return;
 	if (!p->active) {
 		float slop = e->pan_min > 0 ? e->pan_min : 8;
-		if (hypot(dx, dy) < slop || lx_draggable(n)) return;  // a click, so far; a drag and drop comes before a pan
+		if (hypot(dx, dy) < slop || (p->button == AK_POINTER_BUTTON_PRIMARY && lx_draggable(n))) return;  // a click, so far; a drag and drop comes before a pan
 		// Along the other axis first: not a pan, but what's around it's.
 		bool across = (e->pan_axis == AK_PAN_AXIS_HORIZONTAL && fabs(dy) > fabs(dx)) || (e->pan_axis == AK_PAN_AXIS_VERTICAL && fabs(dx) > fabs(dy));
 		if (across) {
@@ -295,8 +335,9 @@ static void on_drag_update(GtkGestureDrag *g, double dx, double dy, node *n) {
 			return;
 		}
 		p->active = true;
+		if (p->button == AK_POINTER_BUTTON_SECONDARY) e->sec_panned = true;
 		if (!e->pan_simultaneous) gtk_gesture_set_state((GtkGesture *)g, GTK_EVENT_SEQUENCE_CLAIMED);
-		end_press(n);
+		if (p->button == AK_POINTER_BUTTON_PRIMARY) end_press(n);
 		emit_pan(n, AK_GESTURE_STATE_BEGAN, dx, dy);
 	}
 	double dt = now - p->last_t;
@@ -340,6 +381,7 @@ static void listen_drag(node *n) {
 	if (e->drag) return;
 	GtkGesture *g = gtk_gesture_drag_new();
 	e->drag = g;
+	update_drag_button(e);
 	lx_connect(n, g, "drag-begin", G_CALLBACK(on_drag_begin));
 	lx_connect(n, g, "drag-update", G_CALLBACK(on_drag_update));
 	lx_connect(n, g, "drag-end", G_CALLBACK(on_drag_end));
@@ -408,8 +450,8 @@ static void listen_hover(node *n, bool moves) {
 	}
 }
 
-// lx_set_pan_prop takes a view's PanAxis, PanMinDistance and
-// PanSimultaneous.
+// lx_set_pan_prop takes a view's PanAxis, PanMinDistance, PanSimultaneous
+// and PanButtons.
 void lx_set_pan_prop(node *n, ak_prop p, const ak_value *v) {
 	events *e = ev_of(n);
 	switch (p) {
@@ -421,6 +463,10 @@ void lx_set_pan_prop(node *n, ak_prop p, const ak_value *v) {
 		break;
 	case AK_PROP_VIEW_PAN_SIMULTANEOUS:
 		e->pan_simultaneous = v->i != 0;
+		break;
+	case AK_PROP_VIEW_PAN_BUTTONS:
+		e->pan_buttons = (int32_t)v->i;
+		update_drag_button(e);
 		break;
 	}
 }

@@ -30,6 +30,7 @@ export class Interaction {
     this.dragSource = null;
     this.tapping = null; // the primary pointer's tap under way, on a view that hears of double taps
     this.lastTap = null; // the tap before it: { n, t, x, y, type, pending: its Press, waiting for a second tap }
+    this.suppressContext = false; // a secondary-button pan just ended: swallow its contextmenu event
     const c = h.container;
     c.addEventListener("pointerdown", (e) => this.down(e));
     c.addEventListener("pointermove", (e) => this.move(e));
@@ -110,6 +111,8 @@ export class Interaction {
     n.el.addEventListener("pointermove", n.hoverMove);
   }
 
+  panButtonsOf(n) { return n.panButtons == null ? 1 : n.panButtons; }
+
   /**
    * panConfig follows a view's Pan props: along one axis (PanAxis), a
    * touch's drag along the other is the browser's, a scroll (touch-action
@@ -119,7 +122,7 @@ export class Interaction {
    */
   panConfig(n) {
     if (!n.el) return;
-    const pans = n.listening(Event.Pan) || n.listening(Event.Swipe);
+    const pans = (n.listening(Event.Pan) || n.listening(Event.Swipe)) && (this.panButtonsOf(n) & 1) !== 0;
     n.el.style.touchAction = !pans ? "" : n.panSimultaneous ? "pan-x pan-y" : n.panAxis === 1 ? "pan-y" : n.panAxis === 2 ? "pan-x" : "";
     if (pans && n.panSimultaneous) this.touchPans(n);
     else if (n.touchPan) {
@@ -166,10 +169,10 @@ export class Interaction {
     for (const [t, f] of Object.entries(n.touchPan)) n.el.addEventListener(t, f, { passive: true });
   }
 
-  /** panGesture is a pan that may begin on n, its pointer (or touch) id down at x, y. */
-  panGesture(n, id, x, y, t) {
+  /** panGesture is a pan that may begin on n, its pointer (or touch) id down at x, y with PointerButton button. */
+  panGesture(n, id, x, y, t, button = 0) {
     const min = n.panMinDistance > 0 ? n.panMinDistance : slop;
-    return { n, kind: "pan", x0: x, y0: y, t0: t, began: false, samples: [[t, x, y]], id, min };
+    return { n, kind: "pan", x0: x, y0: y, t0: t, began: false, samples: [[t, x, y]], id, min, button };
   }
 
   /** panStep follows a pan's pointer to pt (clientX, clientY): it begins past its distance, along its axis; false when the drag isn't a pan. */
@@ -226,8 +229,12 @@ export class Interaction {
     this.tapping = n ? { n, id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: e.timeStamp, type: e.pointerType, second, moved: false } : null;
   }
 
-  /** mouseDown: a mouse's click count is the system's (its double-click time and distance): the second click of a double is the one it says. */
+  /** mouseDown: prevent browser autoscroll on middle-button pan, and keep mouse click count aligned with the system's double-click. */
   mouseDown(e) {
+    if (e.button === 1 && this.panTarget(e.target, 2)) {
+      e.preventDefault();
+      return;
+    }
     const tp = this.tapping, last = this.lastTap;
     if (!tp || tp.type !== "mouse" || e.button !== 0) return;
     const second = !!(last && last.n === tp.n && e.detail >= 2);
@@ -337,6 +344,26 @@ export class Interaction {
     return null;
   }
 
+  /** panTarget is the innermost view at el that pans (or swipes) with PointerButton btn (0 primary, 1 secondary, 2 middle). */
+  panTarget(el, btn) {
+    if (btn < 0) return null;
+    const bit = 1 << btn;
+    for (; el && el !== this.h.container; el = el.parentElement) {
+      const n = el.asukaNode;
+      if (n && (n.listening(Event.Pan) || n.listening(Event.Swipe)) && (this.panButtonsOf(n) & bit)) return n;
+    }
+    return null;
+  }
+
+  /** pointerButton maps a PointerEvent's button to PointerButton (0 primary, 1 secondary, 2 middle; -1 unrecognized). */
+  pointerButton(e) {
+    if (e.pointerType === "touch") return 0;
+    if (e.button === 0) return 0;
+    if (e.button === 2) return 1;
+    if (e.button === 1) return 2;
+    return -1;
+  }
+
   inScroll(el) {
     for (; el && el !== this.h.container; el = el.parentElement) {
       if (el.classList.contains("asuka-scroller")) return true;
@@ -349,13 +376,23 @@ export class Interaction {
   down(e) {
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 2) this.twoFingers(e);
-    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+    if (!e.isPrimary) return;
+    const btn = this.pointerButton(e);
+    if (btn < 0) return;
+    if (btn !== 0) {
+      const g = this.panTarget(e.target, btn);
+      if (g) {
+        if (btn === 2) e.preventDefault(); // no browser autoscroll on middle-drag
+        this.gesture = this.panGesture(g, e.pointerId, e.clientX, e.clientY, e.timeStamp, btn);
+      }
+      return;
+    }
     this.pressPoint(e);
     this.tapDown(e);
     const n = this.pressTarget(e.target);
-    const g = this.gestureTarget(e.target, [Event.Pan, Event.Swipe]);
+    const g = this.panTarget(e.target, 0);
     // A touch's pan with the scroll comes as touch events (touchPans).
-    if (g && !(g.panSimultaneous && e.pointerType === "touch")) this.gesture = this.panGesture(g, e.pointerId, e.clientX, e.clientY, e.timeStamp);
+    if (g && !(g.panSimultaneous && e.pointerType === "touch")) this.gesture = this.panGesture(g, e.pointerId, e.clientX, e.clientY, e.timeStamp, 0);
     if (!n) return;
     const p = { n, id: e.pointerId, x0: e.clientX, y0: e.clientY, t0: performance.now(), shown: false, timer: 0, long: 0, inside: true, type: e.pointerType };
     this.press = p;
@@ -418,7 +455,7 @@ export class Interaction {
     const r = g.n.el.getBoundingClientRect();
     const [vx, vy] = velocity(g.samples);
     const s = gesture();
-    Object.assign(s, { state, x: e.clientX - r.left, y: e.clientY - r.top, translationX: e.clientX - g.x0, translationY: e.clientY - g.y0, velocityX: vx, velocityY: vy });
+    Object.assign(s, { state, x: e.clientX - r.left, y: e.clientY - r.top, translationX: e.clientX - g.x0, translationY: e.clientY - g.y0, velocityX: vx, velocityY: vy, button: g.button || 0 });
     this.h.dispatch(Events.pan(g.n.id, s));
   }
 
@@ -435,6 +472,10 @@ export class Interaction {
       if (g.began) {
         this.pan(g, e, 2);
         this.swipe(g, e);
+        if (g.button === 1) {
+          this.suppressContext = true;
+          setTimeout(() => { this.suppressContext = false; }, 0);
+        }
       }
     }
     const p = this.press;
@@ -520,6 +561,11 @@ export class Interaction {
   }
 
   context(e) {
+    if (this.suppressContext || (this.gesture?.kind === "pan" && this.gesture.button === 1)) {
+      this.suppressContext = false;
+      e.preventDefault();
+      return;
+    }
     const n = this.pressTarget(e.target) || this.gestureTarget(e.target, [Event.LongPress]);
     if (!n) return;
     if (n.menu && n.menuTrigger === 1) {

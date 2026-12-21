@@ -476,6 +476,8 @@ Pan, pinch and rotate run their handler with a `Gesture` as it goes:
 - `velocityX`, `velocityY`: a pan's speed, in points per second.
 - `scale`: a pinch's scale since it began (1 for a pan).
 - `rotation`: a rotation's angle since it began, in radians, clockwise.
+- `button`: which `PointerButton` started the gesture: `.primary` (the
+  left button, and touch), `.secondary` (the right button) or `.middle`.
 
 A dragged view follows the finger through its transform, and springs
 back when it's let go:
@@ -575,7 +577,7 @@ component Post {
 
 ### Which drags pan
 
-Three keys say how a pan is recognized, as React Native Gesture
+Four keys say how a pan is recognized, as React Native Gesture
 Handler's `activeOffsetX` and `simultaneousWithExternalGesture` do:
 
 - `panAxis: .horizontal` (or `.vertical`): only a drag along that axis
@@ -586,6 +588,12 @@ Handler's `activeOffsetX` and `simultaneousWithExternalGesture` do:
 - `panWithScroll: true`: the pan and the scroll views around it both
   follow the drag, rather than the pan taking the touch (a sheet's
   handle that scrolls its content too).
+- `panButtons`: which `PointerButton`s start the pan (`[.primary]` by
+  default; a touch is always primary). On a desktop or in a browser,
+  pass `[.middle]` to pan a viewport with the middle mouse button
+  without stealing a child's primary-button drag, or `[.primary,
+  .middle]` to handle both in one view and check `g.button`; `[]` turns
+  panning off.
 
 ```asuka
 component SwipeCard {

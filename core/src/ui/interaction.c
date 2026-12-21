@@ -32,9 +32,9 @@
 
 static const ak_shape *const no_shapes[16];
 
-static const uint8_t gesture_kinds[] = {AK_K_INT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT};
-static const char *const gesture_names[] = {"state", "x", "y", "translationX", "translationY", "velocityX", "velocityY", "scale", "rotation"};
-const ak_shape ak_ui_shape_gesture = {"Gesture", 9, gesture_kinds, no_shapes, gesture_names, 0, NULL, false, NULL};
+static const uint8_t gesture_kinds[] = {AK_K_INT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_FLOAT, AK_K_INT};
+static const char *const gesture_names[] = {"state", "x", "y", "translationX", "translationY", "velocityX", "velocityY", "scale", "rotation", "button"};
+const ak_shape ak_ui_shape_gesture = {"Gesture", 10, gesture_kinds, no_shapes, gesture_names, 0, NULL, false, NULL};
 
 static const uint8_t shared_kinds[] = {AK_K_INT, AK_K_REF, AK_K_REF, AK_K_REF, AK_K_REF, AK_K_INT};
 static const char *const shared_names[] = {"kind", "text", "path", "name", "mime", "size"};
@@ -757,6 +757,15 @@ static void set_drop_types(ak_view *e, const ak_arr *a) {
 	hook(e);
 }
 
+static int64_t pan_buttons_mask(const ak_arr *a) {
+	int64_t mask = 0;
+	for (uint32_t i = 0; a && i < a->len; i++) {
+		int64_t b = ak_arr_vals(a)[i].i;
+		if (b >= 0 && b <= 2) mask |= INT64_C(1) << b;
+	}
+	return mask;
+}
+
 void ak_ix_container_set(ak_view *e, uint16_t key, ak_val v, const ak_val *prev) {
 	if (ak_focus_container_set(e, key, v, prev)) return;
 	if (key == ak_ext_key(e, AK_KEY_VIEW_DRAG_ITEMS)) set_drag_items(e, v.p);
@@ -780,6 +789,13 @@ void ak_ix_container_set(ak_view *e, uint16_t key, ak_val v, const ak_val *prev)
 		if (dist) ak_batch_set_float(b, e->id, AK_PROP_VIEW_PAN_MIN_DISTANCE, v.f > 0 ? v.f : 0);
 		else if (key == ak_ext_key(e, AK_KEY_VIEW_PAN_AXIS)) ak_batch_set_enum(b, e->id, AK_PROP_VIEW_PAN_AXIS, (int32_t)v.i);
 		else ak_batch_set_bool(b, e->id, AK_PROP_VIEW_PAN_SIMULTANEOUS, v.i != 0);
+	} else if (key == ak_ext_key(e, AK_KEY_VIEW_PAN_BUTTONS)) {
+		int64_t mask = pan_buttons_mask(v.p);
+		if (prev && mask == pan_buttons_mask(prev->p)) return;
+		if (mask == 1 && !prev) return;
+		if (!e->real) ak_view_make_real(e);
+		if (!e->real) return;
+		ak_batch_set_int(ak_view_batch(e), e->id, AK_PROP_VIEW_PAN_BUTTONS, mask);
 	} else if (key == ak_ext_key(e, AK_KEY_VIEW_HREF) && v.p && ((ak_str *)v.p)->len) {
 		// A link: pressable, the router goes there (container_event).
 		if (!e->real) ak_view_make_real(e);
@@ -902,6 +918,7 @@ static ak_struct *gesture_of(const ak_gesture *g) {
 	s->f[0].i = g->state;
 	float fs[8] = {g->x, g->y, g->translation_x, g->translation_y, g->velocity_x, g->velocity_y, g->scale, g->rotation};
 	for (int i = 0; i < 8; i++) s->f[1 + i].f = fs[i];
+	s->f[9].i = g->button <= AK_POINTER_BUTTON_MIDDLE ? g->button : AK_POINTER_BUTTON_PRIMARY;
 	return s;
 }
 

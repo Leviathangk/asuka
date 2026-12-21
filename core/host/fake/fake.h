@@ -516,6 +516,7 @@ void ak_fake_tap_settle(ak_fake *f);
 void ak_fake_double_tap(ak_fake *f, ak_fake_view *v);
 void ak_fake_hover_move(ak_fake *f, ak_fake_view *v, float x, float y);
 void ak_fake_drag(ak_fake *f, ak_fake_view *v, float dx, float dy);
+void ak_fake_drag_button(ak_fake *f, ak_fake_view *v, float dx, float dy, uint8_t button);
 void ak_fake_zoom(ak_fake *f, ak_fake_view *scroll, float scale);
 float ak_fake_zoom_of(const ak_fake_view *scroll);
 bool ak_fake_move_row(ak_fake *f, ak_fake_view *list, int64_t from, int64_t to);

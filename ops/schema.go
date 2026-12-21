@@ -155,6 +155,7 @@ var Schema = SchemaDef{
 			{Name: "PanAxis", Type: TEnum, Enum: "PanAxis", Doc: "the view's Pan recognizes a drag along this axis only (Both: any): one that moves first along the other axis isn't a pan, and goes to what's around it (a scroll view)"},
 			{Name: "PanMinDistance", Type: TFloat, Doc: "points a touch or the pointer moves before the view's Pan begins (0: the platform's touch slop)"},
 			{Name: "PanSimultaneous", Type: TBool, Doc: "the view's Pan and the scroll views around it both follow the same drag (UIKit's shouldRecognizeSimultaneouslyWith; Android leaves its parents' interception on): without it, once a pan begins it has the touch"},
+			{Name: "PanButtons", Type: TInt, Doc: "which pointer buttons start the view's Pan (and a mouse drag's Swipe), a set of bits: 1 primary (left, and touch), 2 secondary (right), 4 middle; 0: none. Unset: 1 (primary alone)"},
 		}, Doc: "a plain container"},
 		{Name: "Text", Props: []PropDef{
 			{Name: "Text", Type: TString},
@@ -613,6 +614,7 @@ var Schema = SchemaDef{
 		{Name: "DevErrorAction", Values: []string{"Dismiss", "Reload"}},
 		{Name: "VideoAction", Values: []string{"EnterPictureInPicture", "ExitPictureInPicture", "EnterFullScreen", "ExitFullScreen"}},
 		{Name: "PanAxis", Values: []string{"Both", "Horizontal", "Vertical"}},
+		{Name: "PointerButton", Values: []string{"Primary", "Secondary", "Middle"}},
 		{Name: "DetentKind", Values: []string{"Medium", "Large", "Fit", "Height", "Fraction"}},
 		{Name: "Cursor", Values: []string{"Auto", "Arrow", "Pointer", "Text", "Crosshair", "Move", "Grab", "Grabbing", "NotAllowed", "Wait", "Progress", "Help", "ContextMenu", "Copy", "Alias", "ResizeHorizontal", "ResizeVertical", "ResizeDiagonal", "ResizeAntiDiagonal", "ResizeColumn", "ResizeRow", "ZoomIn", "ZoomOut", "Hidden"}},
 		{Name: "SelectionMode", Values: []string{"Single", "Multiple", "None"}},

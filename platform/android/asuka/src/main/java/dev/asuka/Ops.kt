@@ -175,6 +175,7 @@ object AsukaProp {
         const val PAN_AXIS = 67
         const val PAN_MIN_DISTANCE = 68
         const val PAN_SIMULTANEOUS = 69
+        const val PAN_BUTTONS = 70
     }
 
     object Text {
@@ -1042,6 +1043,12 @@ object AsukaPanAxis {
     const val VERTICAL = 2
 }
 
+object AsukaPointerButton {
+    const val PRIMARY = 0
+    const val SECONDARY = 1
+    const val MIDDLE = 2
+}
+
 object AsukaDetentKind {
     const val MEDIUM = 0
     const val LARGE = 1
@@ -1240,6 +1247,7 @@ class AsukaWriter {
     fun gesture(g: AsukaGesture) {
         u8(g.state)
         for (f in floatArrayOf(g.x, g.y, g.translationX, g.translationY, g.velocityX, g.velocityY, g.scale, g.rotation)) f32(f)
+        u8(g.button)
     }
     fun raw(v: ByteArray) { room(v.size); buf.put(v) }
     fun bytes(): ByteArray = buf.array().copyOf(buf.position())
@@ -1253,6 +1261,7 @@ data class AsukaGesture(
     val velocityX: Float = 0f, val velocityY: Float = 0f,
     val scale: Float = 1f,
     val rotation: Float = 0f,
+    val button: Int = 0,
 )
 
 /** Encoders for the events hosts send, one per event kind. */

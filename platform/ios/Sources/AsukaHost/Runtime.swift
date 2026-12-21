@@ -120,10 +120,11 @@ let asukaAssets: URL? = {
     var dropInteraction: UIDropInteraction?
     var dragInteraction: UIDragInteraction?
     /// Its Pan's PanAxis (AsukaPanAxis), PanMinDistance (points; 0: UIKit's
-    /// slop) and PanSimultaneous (Media.swift).
+    /// slop), PanSimultaneous and PanButtons (bitmask; default 1) (Media.swift).
     var panAxis: Int32 = 0
     var panMinDistance: CGFloat = 0
     var panSimultaneous = false
+    var panButtons: Int32 = 1
     /// Style.TextAlign as set: what it means depends on the direction.
     var textAlign: Int32 = 0
     /// The LayoutDirection prop: inherit is the app's.

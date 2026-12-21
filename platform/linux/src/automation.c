@@ -392,17 +392,17 @@ static bool real_dclick(GtkWidget *w, double x, double y) {
 	return true;
 }
 
-// real_drag holds the primary button at x, y of w, moves the pointer by
-// dx, dy in 20 steps, rests, and lets go (unless hold).
-static bool real_drag(GtkWidget *w, double x, double y, double dx, double dy, bool hold) {
+// real_drag holds button (1 primary, 2 middle, 3 secondary) at x, y of w,
+// moves the pointer by dx, dy in 20 steps, rests, and lets go (unless hold).
+static bool real_drag(GtkWidget *w, double x, double y, double dx, double dy, bool hold, unsigned button) {
 	void *dpy = x_display();
 	int sx, sy;
 	if (!dpy || !screen_point(w, x, y, &sx, &sy)) return false;
 	int scale = gdk_surface_get_scale_factor(gtk_native_get_surface(gtk_widget_get_native(w)));
 	XTestFakeMotionEvent(dpy, -1, sx, sy, 0);
-	XTestFakeButtonEvent(dpy, 1, 1, 30);
+	XTestFakeButtonEvent(dpy, button, 1, 30);
 	for (int i = 1; i <= 20; i++) XTestFakeMotionEvent(dpy, -1, sx + (int)(dx * scale * i / 20), sy + (int)(dy * scale * i / 20), 25);
-	if (!hold) XTestFakeButtonEvent(dpy, 1, 0, 150);
+	if (!hold) XTestFakeButtonEvent(dpy, button, 0, 150);
 	XFlush(dpy);
 	return true;
 }
@@ -536,16 +536,17 @@ static bool step(const char *s, char *err, size_t errn) {
 		snprintf(err, errn, "no X11 XTest to click with");
 		return false;
 	}
-	if (!strcmp(verb, "dclick") || !strcmp(verb, "drag") || !strcmp(verb, "wheel")) {
+	if (!strcmp(verb, "dclick") || !strcmp(verb, "drag") || !strcmp(verb, "mdrag") || !strcmp(verb, "rdrag") || !strcmp(verb, "wheel")) {
+		bool is_drag = !strcmp(verb, "drag") || !strcmp(verb, "mdrag") || !strcmp(verb, "rdrag");
 		double v[3] = {0};
 		size_t len = strlen(arg);
 		bool flag = false;  // a drag's hold, a wheel's ctrl
 		bool ok = true;
-		const char *suffix = !strcmp(verb, "drag") ? ",hold" : ",ctrl";
+		const char *suffix = is_drag ? ",hold" : ",ctrl";
 		flag = len > 5 && !strcmp(arg + len - 5, suffix);
 		if (strcmp(verb, "dclick")) {
 			char *a = strndup(arg, flag ? len - 5 : len);
-			ok = split_tail(a, !strcmp(verb, "drag") ? 2 : 1, &len, v);
+			ok = split_tail(a, is_drag ? 2 : 1, &len, v);
 			free(a);
 		}
 		int sx, sy;
@@ -556,7 +557,10 @@ static bool step(const char *s, char *err, size_t errn) {
 			return false;
 		}
 		if (!strcmp(verb, "dclick")) return real_dclick(w, mx, my);
-		if (!strcmp(verb, "drag")) return real_drag(w, mx, my, v[0], v[1], flag);
+		if (is_drag) {
+			unsigned btn = verb[0] == 'm' ? 2 : verb[0] == 'r' ? 3 : 1;
+			return real_drag(w, mx, my, v[0], v[1], flag, btn);
+		}
 		return real_wheel(w, mx, my, (int)v[0], flag);
 	}
 	if (!strcmp(verb, "release")) {

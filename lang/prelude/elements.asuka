@@ -159,6 +159,8 @@ platform component View() {
   prop panMinDistance: float
   /// its on pan and the scroll views around it both follow the same drag (simultaneous recognition); false: once a pan begins, it has the touch
   prop panWithScroll: bool
+  /// which pointer buttons start its on pan (and a mouse drag's on swipe): [.primary] by default (a touch is always primary); pass [.middle] or [.primary, .middle] to pan with the middle button (desktops and the web; [] turns panning off)
+  prop panButtons: [PointerButton] = [.primary]
   /// a tap on it
   event press
   /// a press held on it
@@ -238,6 +240,8 @@ platform component Row() {
   prop panMinDistance: float
   /// its on pan and the scroll views around it both follow the same drag (simultaneous recognition); false: once a pan begins, it has the touch
   prop panWithScroll: bool
+  /// which pointer buttons start its on pan (and a mouse drag's on swipe): [.primary] by default (a touch is always primary); pass [.middle] or [.primary, .middle] to pan with the middle button (desktops and the web; [] turns panning off)
+  prop panButtons: [PointerButton] = [.primary]
   /// a tap on it
   event press
   /// a press held on it
@@ -317,6 +321,8 @@ platform component Column() {
   prop panMinDistance: float
   /// its on pan and the scroll views around it both follow the same drag (simultaneous recognition); false: once a pan begins, it has the touch
   prop panWithScroll: bool
+  /// which pointer buttons start its on pan (and a mouse drag's on swipe): [.primary] by default (a touch is always primary); pass [.middle] or [.primary, .middle] to pan with the middle button (desktops and the web; [] turns panning off)
+  prop panButtons: [PointerButton] = [.primary]
   /// a tap on it
   event press
   /// a press held on it
@@ -396,6 +402,8 @@ platform component SafeArea() {
   prop panMinDistance: float
   /// its on pan and the scroll views around it both follow the same drag (simultaneous recognition); false: once a pan begins, it has the touch
   prop panWithScroll: bool
+  /// which pointer buttons start its on pan (and a mouse drag's on swipe): [.primary] by default (a touch is always primary); pass [.middle] or [.primary, .middle] to pan with the middle button (desktops and the web; [] turns panning off)
+  prop panButtons: [PointerButton] = [.primary]
   /// a tap on it
   event press
   /// a press held on it

@@ -396,6 +396,7 @@ component Spinner {
 - `velocityX`、`velocityY`：パンの速さ（ポイント毎秒）。
 - `scale`：ピンチ開始時からの拡大率（パンでは 1）。
 - `rotation`：回転開始時からの角度（ラジアン、時計回り）。
+- `button`：ジェスチャーを開始したポインターボタン（`PointerButton`）。`.primary`（左ボタン、およびタッチ）、`.secondary`（右ボタン）、`.middle`（中ボタン）のいずれかです。
 
 ドラッグしたビューは変形によって指に追従し、指を離すとスプリングで元の位置へ戻ります。
 
@@ -484,11 +485,12 @@ component Post {
 
 ### どのドラッグをパンにするか
 
-3 つのキーで、パンをどう認識するかを決められます。React Native Gesture Handler の `activeOffsetX` や `simultaneousWithExternalGesture` にあたるものです。
+4 つのキーで、パンをどう認識するかを決められます。React Native Gesture Handler の `activeOffsetX` や `simultaneousWithExternalGesture` にあたるものです。
 
 - `panAxis: .horizontal`（または `.vertical`）：その軸に沿ったドラッグだけがパンになります。先にもう一方の軸へ動いたドラッグは周りのビューに渡るので、横にパンできる行があってもリストはそのままスクロールできます。
 - `panMinDistance`：パンが始まるまでにドラッグが動く距離（ポイント）。指定しなければプラットフォームのタッチのしきい値です。
 - `panWithScroll: true`：パンがタッチを独占せず、パンと周りのスクロールビューの両方が同じドラッグに追従します（中身も一緒にスクロールするシートのハンドルなど）。
+- `panButtons`：パンを開始する `PointerButton` の一覧（既定は `[.primary]`、タッチは常に `.primary` です）。デスクトップやブラウザーで `[.middle]` を指定すると、子ビューの左ボタンドラッグを奪わずに中ボタンドラッグでビューポートを動かせます。`[.primary, .middle]` とすれば 1 つのビューで両方を受け取り `g.button` で見分けられ、`[]` でパンを無効にできます。
 
 ```asuka
 component SwipeCard {

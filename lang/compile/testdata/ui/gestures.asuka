@@ -39,7 +39,7 @@ component Likes {
     on press { taps += 1 }
     on doubleTap(x, y) { likes += 1 }
     on hover(x, y) { at = "{x},{y}" }
-    on pan(g) { }
+    on pan(g) {}
     Text("{likes} likes, {taps} taps{at}")
   }
 }
@@ -58,6 +58,47 @@ component Photo {
       maxZoom: 3
       bind zoom: zoom
       Text("Photo")
+    }
+  }
+}
+
+component MapEditor {
+  state painted = 0
+  state panned = 0
+  state lastBtn = "none"
+
+  Column {
+    Text("painted {painted} panned {panned} btn {lastBtn}")
+    View {
+      height: 120
+      panButtons: [.middle]
+      on pan(g) {
+        if g.state == .ended {
+          panned += 1
+          lastBtn = "{g.button}"
+        }
+      }
+      View {
+        height: 120
+        on pan(g) {
+          if g.state == .ended {
+            painted += 1
+            lastBtn = "{g.button}"
+          }
+        }
+        Text("Board")
+      }
+    }
+    View {
+      height: 80
+      panButtons: [.primary, .middle]
+      on pan(g) {
+        if g.state == .ended {
+          if g.button == .middle { panned += 10 } else { painted += 10 }
+          lastBtn = "{g.button}"
+        }
+      }
+      Text("Dual")
     }
   }
 }
@@ -93,4 +134,19 @@ test "a scroll zooms within its bounds" {
   app.expect("zoom 2")
   app.tap("Reset")
   app.expect("zoom 1")
+}
+
+test "panButtons routes each pointer button and sets Gesture.button" {
+  let app = mount(MapEditor())
+  app.expect("painted 0 panned 0 btn none")
+  app.drag("Board", dx: 40, dy: 0)
+  app.expect("painted 1 panned 0 btn primary")
+  app.drag("Board", dx: 40, dy: 20, button: .middle)
+  app.expect("painted 1 panned 1 btn middle")
+  app.drag("Board", dx: 40, dy: 0, button: .secondary)
+  app.expect("painted 1 panned 1 btn middle")
+  app.drag("Dual", dx: 40, dy: 0)
+  app.expect("painted 11 panned 1 btn primary")
+  app.drag("Dual", dx: 40, dy: 0, button: .middle)
+  app.expect("painted 11 panned 11 btn middle")
 }

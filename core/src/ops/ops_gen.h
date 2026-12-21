@@ -261,6 +261,8 @@ enum {
 	AK_PROP_VIEW_PAN_MIN_DISTANCE = 68,
 	// the view's Pan and the scroll views around it both follow the same drag (UIKit's shouldRecognizeSimultaneouslyWith; Android leaves its parents' interception on): without it, once a pan begins it has the touch
 	AK_PROP_VIEW_PAN_SIMULTANEOUS = 69,
+	// which pointer buttons start the view's Pan (and a mouse drag's Swipe), a set of bits: 1 primary (left, and touch), 2 secondary (right), 4 middle; 0: none. Unset: 1 (primary alone)
+	AK_PROP_VIEW_PAN_BUTTONS = 70,
 };
 
 // Text props.
@@ -1066,11 +1068,12 @@ enum {
 	AK_ENUM_DEV_ERROR_ACTION = 43,
 	AK_ENUM_VIDEO_ACTION = 44,
 	AK_ENUM_PAN_AXIS = 45,
-	AK_ENUM_DETENT_KIND = 46,
-	AK_ENUM_CURSOR = 47,
-	AK_ENUM_SELECTION_MODE = 48,
-	AK_ENUM_IMAGE_CACHE = 49,
-	AK_ENUM_COUNT = 50,
+	AK_ENUM_POINTER_BUTTON = 46,
+	AK_ENUM_DETENT_KIND = 47,
+	AK_ENUM_CURSOR = 48,
+	AK_ENUM_SELECTION_MODE = 49,
+	AK_ENUM_IMAGE_CACHE = 50,
+	AK_ENUM_COUNT = 51,
 };
 
 // Role.
@@ -1575,6 +1578,14 @@ enum {
 	AK_PAN_AXIS_HORIZONTAL = 1,
 	AK_PAN_AXIS_VERTICAL = 2,
 	AK_PAN_AXIS_COUNT = 3,
+};
+
+// PointerButton.
+enum {
+	AK_POINTER_BUTTON_PRIMARY = 0,
+	AK_POINTER_BUTTON_SECONDARY = 1,
+	AK_POINTER_BUTTON_MIDDLE = 2,
+	AK_POINTER_BUTTON_COUNT = 3,
 };
 
 // DetentKind.

@@ -59,7 +59,7 @@ final class GoldenTests: XCTestCase {
         env.scale = 3; env.fontScale = 1.25; env.dark = true; env.reduceMotion = true; env.screenReader = true; env.tv = true; env.watch = true; env.widthClass = 1; env.heightClass = 3; env.locale = "en_US"; env.timeZone = "Asia/Shanghai"; env.languages = "en-US,zh-Hans"; env.firstWeekday = 2; env.hourCycle = 24; env.posture = 2; env.foldX = 397; env.foldWidth = 8; env.foldHeight = 874; env.multipleWindows = true
         var pan = AsukaGesture()
         pan.state = AsukaGestureState.changed.rawValue
-        pan.x = 10; pan.y = 20; pan.translationX = 5; pan.translationY = -3; pan.velocityX = 100; pan.velocityY = -50; pan.scale = 1; pan.rotation = 0.5
+        pan.x = 10; pan.y = 20; pan.translationX = 5; pan.translationY = -3; pan.velocityX = 100; pan.velocityY = -50; pan.scale = 1; pan.rotation = 0.5; pan.button = AsukaPointerButton.middle.rawValue
         let events: [[UInt8]] = [
             AsukaEvents.press(7),
             AsukaEvents.textChanged(7, "hé"),

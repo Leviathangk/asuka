@@ -466,6 +466,7 @@ fun AsukaRuntime.propInt(id: Int, prop: Int, v: Long) {
     if ((n.kind == AsukaKind.WHEEL || n.kind == AsukaKind.STEPPER) && setWheelProp(n, prop, v)) return
     if (n.kind == AsukaKind.PICKER && setPickerProp(n, prop, v)) return
     n.props[prop] = v
+    if (n.kind == AsukaKind.VIEW && prop == AsukaProp.View.PAN_BUTTONS) { panConfig(n); return }
     if (setNavProp(n, prop, v)) return
     if (prop == AsukaProp.A11Y_CONTROLS || prop == AsukaProp.A11Y_LABELLED_BY || prop == AsukaProp.A11Y_DESCRIBED_BY) {
         installA11y(n)

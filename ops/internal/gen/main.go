@@ -460,6 +460,7 @@ public struct AsukaWriter {
     public mutating func gesture(_ g: AsukaGesture) {
         u8(UInt8(g.state))
         for f in [g.x, g.y, g.translationX, g.translationY, g.velocityX, g.velocityY, g.scale, g.rotation] { f32(f) }
+        u8(UInt8(g.button))
     }
 }
 
@@ -471,6 +472,7 @@ public struct AsukaGesture {
     public var velocityX: Float = 0, velocityY: Float = 0
     public var scale: Float = 1
     public var rotation: Float = 0
+    public var button: Int32 = 0
     public init() {}
 }
 `
@@ -718,6 +720,7 @@ class AsukaWriter {
     fun gesture(g: AsukaGesture) {
         u8(g.state)
         for (f in floatArrayOf(g.x, g.y, g.translationX, g.translationY, g.velocityX, g.velocityY, g.scale, g.rotation)) f32(f)
+        u8(g.button)
     }
     fun raw(v: ByteArray) { room(v.size); buf.put(v) }
     fun bytes(): ByteArray = buf.array().copyOf(buf.position())
@@ -731,5 +734,6 @@ data class AsukaGesture(
     val velocityX: Float = 0f, val velocityY: Float = 0f,
     val scale: Float = 1f,
     val rotation: Float = 0f,
+    val button: Int = 0,
 )
 `

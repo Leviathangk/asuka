@@ -111,7 +111,7 @@ func goldenEvents() []Event {
 			Languages: "en-US,zh-Hans", FirstWeekday: 2, HourCycle: 24, Posture: PostureBook,
 			FoldX: 397, FoldY: 0, FoldWidth: 8, FoldHeight: 874, MultipleWindows: true,
 		}},
-		{ID: 11, Kind: EventPan, G: Gesture{State: GestureStateChanged, X: 10, Y: 20, TranslationX: 5, TranslationY: -3, VelocityX: 100, VelocityY: -50, Scale: 1, Rotation: 0.5}},
+		{ID: 11, Kind: EventPan, G: Gesture{State: GestureStateChanged, X: 10, Y: 20, TranslationX: 5, TranslationY: -3, VelocityX: 100, VelocityY: -50, Scale: 1, Rotation: 0.5, Button: PointerButtonMiddle}},
 		{ID: 12, Kind: EventNative, Bytes: []byte{1, 2, 3}},
 		{ID: 13, Kind: EventDoubleTap, X: 4, Y: 5.5},
 		{ID: 14, Kind: EventZoomed, Float: 2.5},

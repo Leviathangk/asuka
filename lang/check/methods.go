@@ -264,6 +264,7 @@ var Methods = []*Method{
 	{Recv: "app", Name: "remove", Sig: "(text: string)", Builtin: "test.remove", Doc: "presses the remove button of the input chip showing text (a Chip with on remove)"},
 	{Recv: "app", Name: "chooseSuggestion", Sig: "(text: string)", Builtin: "test.choose_suggestion", Doc: "chooses the suggestion text in the field that lists it now (a TextField's suggestions, as what's typed filters them)"},
 	{Recv: "app", Name: "doubleTap", Sig: "(text: string)", Builtin: "test.double_tap", Doc: "double-taps what shows text: a view that takes a double tap (on doubleTap), or a zoomable Scroll, which zooms in, or back out"},
+	{Recv: "app", Name: "drag", Sig: "(text: string, dx: float = 0, dy: float = 0, button: PointerButton = .primary)", Builtin: "test.drag", Doc: "drags across what shows text by dx, dy with button: drives its (or an ancestor's) on pan matching panButtons, panAxis and panMinDistance, or scrolls a Scroll around it for .primary"},
 	{Recv: "app", Name: "zoom", Sig: "(text: string, scale: float)", Builtin: "test.zoom", Doc: "pinches the zoomable Scroll showing text to scale (it settles within its minZoom and maxZoom)"},
 	{Recv: "app", Name: "moveRow", Sig: "(text: string, to: int)", Builtin: "test.move_row", Doc: "drags the list row showing text to index to, as the user moves a row of a List with on move"},
 	{Recv: "app", Name: "swipe", Sig: "(text: string, action: string)", Builtin: "test.swipe", Doc: "swipes the list row showing text and presses its swipe action titled action (a trailing one, or a leading one)"},

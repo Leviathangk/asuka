@@ -273,10 +273,15 @@ struct node {
 	POINT press_scr, drag_last;  // where the press began, where the drag was last (on the screen)
 	int64_t pan_time;  // QPC ticks
 	// Its pan's recognizing: PanAxis (AK_PAN_AXIS_*), PanMinDistance
-	// (points; 0: the system's drag distance), PanSimultaneous.
+	// (points; 0: the system's drag distance), PanSimultaneous, PanButtons
+	// (bitmask: 1 primary, 2 secondary, 4 middle; unset: 1).
 	int32_t pan_axis;
 	float pan_min;
 	bool pan_simul;
+	int32_t pan_buttons;
+	bool pan_buttons_set;
+	uint8_t pan_btn;             // button of the drag/pan under way (AK_POINTER_BUTTON_*)
+	bool sec_pan_suppress_menu;  // a secondary pan just ended: swallow the following WM_CONTEXTMENU
 	bool press_waiting;     // a click's Press waiting for a double click's (TIMER_PRESS_WAIT)
 	uint32_t drag_scroll;   // the scroll view a drag of it scrolls (a pan refused, or with it): its ID
 	// A zoomable Scroll's (MinZoom, MaxZoom; 1 each unset): its zoom, and

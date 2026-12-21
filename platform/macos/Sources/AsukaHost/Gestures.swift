@@ -63,8 +63,11 @@ extension AsukaVisual: NSGestureRecognizerDelegate {
     /// axis its PanAxis doesn't take.
     func gestureRecognizerShouldBegin(_ g: NSGestureRecognizer) -> Bool {
         MainActor.assumeIsolated {
-            guard mouse.source == nil && drag == nil && !mouse.lifted else { return false }
-            guard let p = g as? NSPanGestureRecognizer, let v = p.view, let x = AsukaRuntime.shared.node(of: v)?.interaction else { return true }
+            guard let p = g as? NSPanGestureRecognizer else {
+                return mouse.source == nil && drag == nil && !mouse.lifted
+            }
+            if p.buttonMask == 1 && (mouse.source != nil || drag != nil || mouse.lifted) { return false }
+            guard let v = p.view, let x = AsukaRuntime.shared.node(of: v)?.interaction else { return true }
             return asukaPanAlong(x.panAxis, p.translation(in: v))
         }
     }
@@ -121,9 +124,10 @@ func asukaPanAlong(_ axis: AsukaPanAxis, _ t: CGPoint) -> Bool {
         switch e {
         case .pan:
             guard let p = g as? NSPanGestureRecognizer, let x = n.interaction else { return }
+            let id = ObjectIdentifier(p)
             let t = p.translation(in: view), vel = p.velocity(in: view)
-            if state == .began { x.panLive = false }
-            if !x.panLive {
+            if state == .began && x.panActive == id { x.panActive = nil }
+            if x.panActive != id {
                 // Not a pan till it has gone its distance along its axis.
                 guard state == .began || state == .changed else { return }
                 if hypot(t.x, t.y) < x.panMinDistance { return }
@@ -133,12 +137,15 @@ func asukaPanAlong(_ axis: AsukaPanAxis, _ t: CGPoint) -> Bool {
                     p.isEnabled = true
                     return
                 }
-                x.panLive = true
-                cancelPress() // the pan takes the mouse
-                visual.mouse.row = nil // and the row it's in doesn't lift
+                x.panActive = id
+                if p.buttonMask == 1 {
+                    cancelPress() // the pan takes the mouse
+                    visual.mouse.row = nil // and the row it's in doesn't lift
+                }
                 gs.state = AsukaGestureState.began.rawValue
             }
-            if gs.state == AsukaGestureState.ended.rawValue || gs.state == AsukaGestureState.cancelled.rawValue { x.panLive = false }
+            if gs.state == AsukaGestureState.ended.rawValue || gs.state == AsukaGestureState.cancelled.rawValue { x.panActive = nil }
+            gs.button = p.buttonMask == 2 ? AsukaPointerButton.secondary.rawValue : p.buttonMask == 4 ? AsukaPointerButton.middle.rawValue : AsukaPointerButton.primary.rawValue
             gs.translationX = Float(t.x)
             gs.translationY = Float(t.y)
             gs.velocityX = Float(vel.x)

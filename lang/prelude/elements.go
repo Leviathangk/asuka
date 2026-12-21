@@ -198,6 +198,7 @@ var containerKeys = []Key{
 	{Name: "panAxis", Type: "PanAxis", Doc: "the axis its on pan follows: .horizontal or .vertical, and a drag that moves first along the other axis isn't a pan but goes to what's around it (a scroll view); .both (the default): any drag"},
 	{Name: "panMinDistance", Type: "float", Doc: "points a drag moves before its on pan begins (0, the default: the platform's touch slop)"},
 	{Name: "panWithScroll", Type: "bool", Doc: "its on pan and the scroll views around it both follow the same drag (simultaneous recognition); false: once a pan begins, it has the touch"},
+	{Name: "panButtons", Type: "[PointerButton]", Default: "[.primary]", Doc: "which pointer buttons start its on pan (and a mouse drag's on swipe): [.primary] by default (a touch is always primary); pass [.middle] or [.primary, .middle] to pan with the middle button (desktops and the web; [] turns panning off)"},
 }
 
 // containerEvents are what View, Row, Column and SafeArea report: a

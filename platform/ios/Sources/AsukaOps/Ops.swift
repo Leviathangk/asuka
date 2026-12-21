@@ -172,6 +172,7 @@ public enum AsukaProp {
         public static let panAxis: UInt16 = 67
         public static let panMinDistance: UInt16 = 68
         public static let panSimultaneous: UInt16 = 69
+        public static let panButtons: UInt16 = 70
     }
 
     public enum Text {
@@ -1039,6 +1040,12 @@ public enum AsukaPanAxis: Int32 {
     case vertical = 2
 }
 
+public enum AsukaPointerButton: Int32 {
+    case primary = 0
+    case secondary = 1
+    case middle = 2
+}
+
 public enum AsukaDetentKind: Int32 {
     case medium = 0
     case large = 1
@@ -1244,6 +1251,7 @@ public struct AsukaWriter {
     public mutating func gesture(_ g: AsukaGesture) {
         u8(UInt8(g.state))
         for f in [g.x, g.y, g.translationX, g.translationY, g.velocityX, g.velocityY, g.scale, g.rotation] { f32(f) }
+        u8(UInt8(g.button))
     }
 }
 
@@ -1255,6 +1263,7 @@ public struct AsukaGesture {
     public var velocityX: Float = 0, velocityY: Float = 0
     public var scale: Float = 1
     public var rotation: Float = 0
+    public var button: Int32 = 0
     public init() {}
 }
 

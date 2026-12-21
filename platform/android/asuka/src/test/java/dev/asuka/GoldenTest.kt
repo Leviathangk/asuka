@@ -67,7 +67,7 @@ class GoldenTest {
             AsukaEvents.scrolled(10, 1.5, -2.0),
             AsukaEvents.lifecycle(1, AsukaLifecycle.BACKGROUND.toLong()),
             AsukaEvents.environment(1, env),
-            AsukaEvents.pan(11, AsukaGesture(AsukaGestureState.CHANGED, 10f, 20f, 5f, -3f, 100f, -50f, 1f, 0.5f)),
+            AsukaEvents.pan(11, AsukaGesture(AsukaGestureState.CHANGED, 10f, 20f, 5f, -3f, 100f, -50f, 1f, 0.5f, AsukaPointerButton.MIDDLE)),
             AsukaEvents.native(12, byteArrayOf(1, 2, 3)),
             AsukaEvents.doubleTap(13, 4.0, 5.5),
             AsukaEvents.zoomed(14, 2.5),

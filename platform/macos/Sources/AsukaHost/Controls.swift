@@ -355,6 +355,9 @@ import AsukaOps
             case AsukaProp.View.panAxis: ix(n).panAxis = AsukaPanAxis(rawValue: v.enumValue) ?? .both
             case AsukaProp.View.panMinDistance: ix(n).panMinDistance = max(CGFloat(v.float), 0)
             case AsukaProp.View.panSimultaneous: ix(n).panSimultaneous = v.bool
+            case AsukaProp.View.panButtons:
+                ix(n).panButtons = Int(v.int)
+                syncPanGestures(n)
             default: break
             }
         case .image, .symbol:

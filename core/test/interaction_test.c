@@ -822,6 +822,91 @@ TEST(pan_axis_distance_with_scroll) {
 	done(a);
 }
 
+static ak_val log_gesture_btn(ak_closure *c, ak_val *a, uint32_t n) {
+	AK_UNUSED(n);
+	const ak_struct *g = a[0].p;
+	char s[64];
+	snprintf(s, sizeof s, "%s:%lld:%lld:%g", (const char *)c->fn, (long long)g->f[0].i, (long long)g->f[9].i, g->f[3].f);
+	logf_(s);
+	return noval();
+}
+
+static ak_arr *buttons_arr(const int64_t *bs, uint32_t n) {
+	ak_arr *a = ak_arr_new(AK_K_INT, NULL, n);
+	for (uint32_t i = 0; i < n; i++) ak_arr_push(&a, (ak_val){.i = bs[i]});
+	return a;
+}
+
+static ak_val pan_buttons_app(ak_closure *c, ak_val *a, uint32_t n) {
+	AK_UNUSED(c), AK_UNUSED(a), AK_UNUSED(n);
+	ak_view *col = ak_ui_new(AK_EL_COLUMN);
+	// Nested: outer viewport pans on middle button only, inner board pans on primary (default).
+	ak_view *vp = ak_ui_new(AK_EL_VIEW);
+	set_i(vp, AK_KEY_HEIGHT, ak_length_pt(100));
+	const int64_t mid[] = {AK_POINTER_BUTTON_MIDDLE};
+	set(vp, AK_KEY_VIEW_PAN_BUTTONS, (ak_val){.p = buttons_arr(mid, 1)});
+	on(vp, AK_EV_VIEW_PAN, log_gesture_btn, "vp");
+	ak_view *board = ak_ui_new(AK_EL_VIEW);
+	set_i(board, AK_KEY_HEIGHT, ak_length_pt(100));
+	on(board, AK_EV_VIEW_PAN, log_gesture_btn, "board");
+	add(vp, board);
+	add(col, vp);
+	// Single view taking primary and middle.
+	ak_view *both = ak_ui_new(AK_EL_VIEW);
+	set_i(both, AK_KEY_HEIGHT, ak_length_pt(100));
+	const int64_t pm[] = {AK_POINTER_BUTTON_PRIMARY, AK_POINTER_BUTTON_MIDDLE};
+	set(both, AK_KEY_VIEW_PAN_BUTTONS, (ak_val){.p = buttons_arr(pm, 2)});
+	on(both, AK_EV_VIEW_PAN, log_gesture_btn, "both");
+	add(col, both);
+	// Empty list disables panning.
+	ak_view *none = ak_ui_new(AK_EL_VIEW);
+	set_i(none, AK_KEY_HEIGHT, ak_length_pt(100));
+	set(none, AK_KEY_VIEW_PAN_BUTTONS, (ak_val){.p = buttons_arr(NULL, 0)});
+	on(none, AK_EV_VIEW_PAN, log_gesture_btn, "none");
+	add(col, none);
+	return (ak_val){.p = col};
+}
+
+// PanButtons: which pointer buttons start a pan (nested views route each
+// button to the innermost view that takes it), and Gesture.button reports
+// which button started it.
+TEST(pan_buttons) {
+	log_buf[0] = 0;
+	ak_uitest *a = mount(pan_buttons_app, NULL);
+	ak_fake *f = ak_uitest_host(a);
+	ak_fake_view *vp = nth(a, AK_KIND_VIEW, 1), *board = nth(a, AK_KIND_VIEW, 2);
+	ak_fake_view *both = nth(a, AK_KIND_VIEW, 3), *none = nth(a, AK_KIND_VIEW, 4);
+	REQUIRE(vp && board && both && none);
+	CHECK_EQ_INT(ak_fake_int(vp, AK_PROP_VIEW_PAN_BUTTONS), 4);
+	CHECK(!ak_fake_prop_of(board, AK_PROP_VIEW_PAN_BUTTONS));
+	CHECK_EQ_INT(ak_fake_int(both, AK_PROP_VIEW_PAN_BUTTONS), 5);
+	CHECK(ak_fake_prop_of(none, AK_PROP_VIEW_PAN_BUTTONS) != NULL);
+	CHECK_EQ_INT(ak_fake_int(none, AK_PROP_VIEW_PAN_BUTTONS), 0);
+	// Primary drag on inner board hits board, not viewport.
+	ak_fake_drag_button(f, board, 30, 0, AK_POINTER_BUTTON_PRIMARY);
+	CHECK_EQ_STR(log_buf, "board:0:0:0 board:1:0:30 board:2:0:30");
+	// Middle drag on inner board bypasses board and hits outer viewport.
+	log_buf[0] = 0;
+	ak_fake_drag_button(f, board, 25, 10, AK_POINTER_BUTTON_MIDDLE);
+	CHECK_EQ_STR(log_buf, "vp:0:2:0 vp:1:2:25 vp:2:2:25");
+	// Secondary drag hits neither.
+	log_buf[0] = 0;
+	ak_fake_drag_button(f, board, 30, 0, AK_POINTER_BUTTON_SECONDARY);
+	CHECK_EQ_STR(log_buf, "");
+	// Single view taking primary and middle sees each with its button.
+	log_buf[0] = 0;
+	ak_fake_drag_button(f, both, 20, 0, AK_POINTER_BUTTON_PRIMARY);
+	ak_fake_drag_button(f, both, 20, 0, AK_POINTER_BUTTON_MIDDLE);
+	ak_fake_drag_button(f, both, 20, 0, AK_POINTER_BUTTON_SECONDARY);
+	CHECK_EQ_STR(log_buf, "both:0:0:0 both:1:0:20 both:2:0:20 both:0:2:0 both:1:2:20 both:2:2:20");
+	// Empty panButtons accepts nothing.
+	log_buf[0] = 0;
+	ak_fake_drag_button(f, none, 30, 0, AK_POINTER_BUTTON_PRIMARY);
+	ak_fake_drag_button(f, none, 30, 0, AK_POINTER_BUTTON_MIDDLE);
+	CHECK_EQ_STR(log_buf, "");
+	done(a);
+}
+
 // ---- Drags and drops ----
 
 static ak_struct *drag_item(int64_t kind, const char *text, const char *path, const char *mime, const char *value) {

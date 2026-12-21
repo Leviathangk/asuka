@@ -622,6 +622,7 @@ void ak_event_append(ak_buf *b, const ak_event *e) {
 		ak_buf_u8(b, g->state);
 		const float fs[] = {g->x, g->y, g->translation_x, g->translation_y, g->velocity_x, g->velocity_y, g->scale, g->rotation};
 		for (size_t i = 0; i < AK_LEN(fs); i++) ak_buf_f32(b, fs[i]);
+		ak_buf_u8(b, g->button);
 		break;
 	}
 	}
@@ -674,6 +675,7 @@ int ak_event_decode(const uint8_t *data, size_t len, ak_event *e) {
 		g->state = ak_read_u8(&r);
 		float *fs[] = {&g->x, &g->y, &g->translation_x, &g->translation_y, &g->velocity_x, &g->velocity_y, &g->scale, &g->rotation};
 		for (size_t i = 0; i < AK_LEN(fs); i++) *fs[i] = ak_read_f32(&r);
+		g->button = ak_read_u8(&r);
 		break;
 	}
 	default: return AK_ERR_BAD_EVENT;
