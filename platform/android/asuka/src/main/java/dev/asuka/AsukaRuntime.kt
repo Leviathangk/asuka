@@ -771,7 +771,7 @@ class AsukaRuntime internal constructor(
             AsukaKind.WEB_VIEW -> if (app.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WEBVIEW)) AsukaWebView(this, id) else android.widget.FrameLayout(ctx)
             AsukaKind.SHAPE -> AsukaShape(this)
             AsukaKind.VIDEO -> AsukaVideo(this, id)
-            AsukaKind.SCROLL -> NestedScrollView(ctx).apply { isFillViewport = false; clipsToFrame(this); reportScrolls(this, id); watchScroller(this) }
+            AsukaKind.SCROLL -> AsukaVerticalScroll(ctx).apply { isFillViewport = false; clipsToFrame(this); reportScrolls(this, id); watchScroller(this) }
             AsukaKind.LIST -> AsukaList(id, this).frame
             AsukaKind.ACTIVITY -> CircularProgressIndicator(ctx).apply { isIndeterminate = true }
             AsukaKind.SYMBOL -> AsukaSymbol(this)
@@ -928,7 +928,7 @@ class AsukaRuntime internal constructor(
         val v: android.widget.FrameLayout = when {
             zoomable -> AsukaZoomScroll(this, n.id)
             horizontal -> AsukaHorizontalScroll(themed).apply { isFillViewport = false }
-            else -> NestedScrollView(themed).apply { isFillViewport = false; watchScroller(this) }
+            else -> AsukaVerticalScroll(themed).apply { isFillViewport = false; watchScroller(this) }
         }
         v.layoutDirection = directionOf(n)
         carryViewProps(n, old, v)

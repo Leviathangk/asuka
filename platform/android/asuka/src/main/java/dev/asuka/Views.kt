@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import androidx.core.widget.NestedScrollView
 
 /** A native view the core made, or a list cell the host made. */
 class AsukaNode(val id: Int, val kind: Int, var view: View) {
@@ -569,6 +570,56 @@ class AsukaCell(context: Context) : AsukaContainer(context) {
     }
 }
 
+/** A view that scrolls vertically, and leaves a sideways swipe to a horizontal Scroll in it. */
+interface AsukaVerticalScroller {
+    val sideways: AsukaSideways
+}
+
+/**
+ * Whose a touch on a horizontal Scroll in a vertical scroll view or list
+ * is: the platform's vertical ones take it as soon as it moved up or down
+ * by the touch slop, however much further it moved sideways, and a thumb's
+ * swipe is an arc. Here the way it moved most decides.
+ */
+class AsukaSideways(context: Context) {
+    /** The touch went down on a horizontal Scroll that has somewhere to scroll. */
+    var touched = false
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+
+    /** The vertical view's onInterceptTouchEvent, whose own is given. */
+    inline fun intercept(e: MotionEvent, own: (MotionEvent) -> Boolean): Boolean {
+        if (!isSideways(e)) return own(e)
+        // The horizontal one takes it with this event: for this view (and
+        // a long press it waits for) the touch is over.
+        val cancel = MotionEvent.obtain(e)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        own(cancel)
+        cancel.recycle()
+        return false
+    }
+
+    fun isSideways(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            touched = false // until the Scroll, which gets it next, says so
+            downX = e.x
+            downY = e.y
+        }
+        if (!touched || e.actionMasked != MotionEvent.ACTION_MOVE || e.pointerCount > 1) return false
+        val dy = Math.abs(e.y - downY)
+        return dy > slop && Math.abs(e.x - downX) > dy
+    }
+}
+
+/** A vertical Scroll. */
+class AsukaVerticalScroll(context: Context) : NestedScrollView(context), AsukaVerticalScroller {
+    override val sideways = AsukaSideways(context)
+
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean =
+        sideways.intercept(e) { super.onInterceptTouchEvent(it) }
+}
+
 /**
  * A horizontal Scroll. Its content is at its origin in every direction and
  * its offset is physical, from the content's left (as the core's OnScroll
@@ -580,6 +631,18 @@ class AsukaHorizontalScroll(context: Context) : HorizontalScrollView(context) {
     /** How far, in px, what it shows is from the content's right end. */
     private var fromEnd = 0
     private var keeping = false
+
+    // The lists and vertical scroll views around it hear that a touch is on it.
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && (canScrollHorizontally(1) || canScrollHorizontally(-1))) {
+            var p = parent
+            while (p != null) {
+                (p as? AsukaVerticalScroller)?.sideways?.touched = true
+                p = p.parent
+            }
+        }
+        return super.dispatchTouchEvent(e)
+    }
 
     private val range get() = maxOf(0, (getChildAt(0)?.width ?: 0) - (width - paddingLeft - paddingRight))
 

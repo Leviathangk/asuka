@@ -40,7 +40,15 @@ class AsukaSwipeRow(private val rt: AsukaRuntime, val cell: AsukaCell) : FrameLa
         // gesture detector would otherwise claim them).
         override fun onInterceptTouchEvent(ev: MotionEvent) = content.isSwipeEnabled && super.onInterceptTouchEvent(ev)
         override fun onTouchEvent(ev: MotionEvent) = content.isSwipeEnabled && super.onTouchEvent(ev)
+
+        // Asked by what's in the row, not by the ListItemLayout itself.
+        override fun requestDisallowInterceptTouchEvent(disallow: Boolean) {
+            fromContent = true
+            super.requestDisallowInterceptTouchEvent(disallow)
+            fromContent = false
+        }
     }
+    private var fromContent = false
     private var actions: List<AsukaAction> = emptyList()
     private var leading: List<AsukaAction> = emptyList()
     private val check = MaterialCheckBox(rt.themed).apply {
@@ -277,10 +285,11 @@ class AsukaSwipeRow(private val rt: AsukaRuntime, val cell: AsukaCell) : FrameLa
 
     /**
      * ListItemLayout keeps the list from scrolling once a touch moves at
-     * all, even mostly up or down; only a swipe that has started may.
+     * all, even mostly up or down; only a swipe that has started may. What
+     * the row shows (a horizontal Scroll, a slider, a drag) may at any time.
      */
     override fun requestDisallowInterceptTouchEvent(disallow: Boolean) {
-        if (disallow && layout.swipeState != SwipeableListItem.STATE_DRAGGING) return
+        if (disallow && !fromContent && layout.swipeState != SwipeableListItem.STATE_DRAGGING) return
         super.requestDisallowInterceptTouchEvent(disallow)
     }
 

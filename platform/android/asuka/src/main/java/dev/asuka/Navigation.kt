@@ -1250,7 +1250,7 @@ fun AsukaRuntime.setNavProp(n: AsukaNode, prop: Int, v: Any): Boolean {
 }
 
 /** Puts a scroll view or list in a SwipeRefreshLayout, which its parent then holds. */
-private fun AsukaRuntime.setRefreshable(n: AsukaNode, on: Boolean) {
+internal fun AsukaRuntime.setRefreshable(n: AsukaNode, on: Boolean) {
     var srl = n.wrapper as? SwipeRefreshLayout
     if (srl == null && on) {
         val s = SwipeRefreshLayout(themed)

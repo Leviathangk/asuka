@@ -1,6 +1,7 @@
 package dev.asuka
 
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -23,7 +24,12 @@ import com.google.android.material.divider.MaterialDividerItemDecoration
  * have): a cell of its own, bound to the section at the top.
  */
 class AsukaList(val id: Int, val runtime: AsukaRuntime) {
-    val recycler = object : RecyclerView(runtime.themed) {
+    val recycler: RecyclerView = object : RecyclerView(runtime.themed), AsukaVerticalScroller {
+        override val sideways = AsukaSideways(context)
+
+        override fun onInterceptTouchEvent(e: MotionEvent): Boolean =
+            sideways.intercept(e) { super.onInterceptTouchEvent(it) }
+
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
             super.onLayout(changed, l, t, r, b)
             // Rows inserted or removed change their neighbors' places.
@@ -32,7 +38,11 @@ class AsukaList(val id: Int, val runtime: AsukaRuntime) {
         }
     }
     /** The list's view: the RecyclerView, and over its top the pinned header. */
-    val frame = FrameLayout(runtime.themed)
+    val frame = FrameLayout(runtime.themed).apply {
+        // A SwipeRefreshLayout around it heeds a row that keeps a touch
+        // only if what it holds says it scrolls this way.
+        isNestedScrollingEnabled = true
+    }
     private var pinned: AsukaCell? = null
     private var pinnedSection = -1
 
