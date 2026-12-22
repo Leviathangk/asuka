@@ -336,6 +336,46 @@ open class AsukaContainer(context: Context) : ViewGroup(context) {
         }
     }
 
+    // While a touch is down on it: the container around it that takes a
+    // long press (a Menu's with longPress, around a pressable row), when
+    // it takes none itself. The touch is this view's, so that one would
+    // never hear of it.
+    private var holdTo: AsukaContainer? = null
+
+    private fun longPressAround(): AsukaContainer? {
+        var p = parent
+        while (p is View) {
+            if (p is AsukaContainer && p.isLongClickable && p.isEnabled) return p
+            p = p.parent
+        }
+        return null
+    }
+
+    /** Long clickable only for the touch: to TalkBack the long press is the other view's. */
+    private fun lendHold() {
+        if (!isEnabled || !isClickable || isLongClickable) return
+        holdTo = longPressAround() ?: return
+        isLongClickable = true
+    }
+
+    private fun endHold() {
+        if (holdTo == null) return
+        holdTo = null
+        isLongClickable = false
+    }
+
+    override fun setOnLongClickListener(l: OnLongClickListener?) {
+        holdTo = null // its own from now on
+        super.setOnLongClickListener(l)
+    }
+
+    override fun performLongClick(): Boolean {
+        val around = holdTo ?: return super.performLongClick()
+        if (!around.performLongClick()) return false
+        cancelPress()
+        return true
+    }
+
     /** A long press or a drag took the touch: unpressed at once, and not again until the next touch. */
     fun cancelPress() {
         tracking = false
@@ -346,7 +386,9 @@ open class AsukaContainer(context: Context) : ViewGroup(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val t = taps
         t?.touch(e)
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) lendHold()
         val handled = super.onTouchEvent(e)
+        if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) endHold()
         // After the click the release posted: a click no touch made (TalkBack's, a key's) presses at once.
         if (t != null && (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL)) post(t.forget)
         if (onPressedChange == null || !isEnabled || !isClickable) return handled
@@ -394,6 +436,7 @@ open class AsukaContainer(context: Context) : ViewGroup(context) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         tracking = false
+        endHold()
         if (reportedPressed) {
             reportedPressed = false
             onPressedChange?.invoke(false)
