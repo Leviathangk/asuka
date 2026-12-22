@@ -242,3 +242,23 @@ func TestSymbolNamesUsed(t *testing.T) {
 		t.Errorf("symbol %s: not in the Android host's table (platform/android/gen_symbols.go's symbols)", m)
 	}
 }
+
+// TestSymbolsOnWindows checks every name the Windows host draws is one the
+// Android host draws too (and so the web and Linux hosts): an app's symbol
+// shows on all of them or on none.
+func TestSymbolsOnWindows(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "windows", "src", "symbols.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := regexp.MustCompile(`(?m)^\t\{"([^"]+)", 0x`).FindAllStringSubmatch(string(src), -1)
+	if len(names) == 0 {
+		t.Fatal("symbols.c: no symbols")
+	}
+	table := symbolTable(t)
+	for _, m := range names {
+		if table[m[1]] == "" && table[strings.TrimSuffix(m[1], ".fill")] == "" {
+			t.Errorf("symbol %s: on Windows, not in the Android host's table (platform/android/gen_symbols.go's symbols)", m[1])
+		}
+	}
+}

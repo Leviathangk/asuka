@@ -14,6 +14,7 @@ typedef struct {
 } symbol;
 
 static const symbol symbols[] = {
+	{"app.badge", 0xECAA},
 	{"archivebox", 0xE7B8},
 	{"arrow.clockwise", 0xE72C},
 	{"arrow.counterclockwise", 0xE7A7},
@@ -46,6 +47,8 @@ static const symbol symbols[] = {
 	{"briefcase", 0xE821},
 	{"bubble.left", 0xE8BD},
 	{"bubble.left.and.bubble.right", 0xE8F2},
+	{"building.2", 0xEC06},
+	{"building.columns", 0xE825},
 	{"calendar", 0xE787},
 	{"camera", 0xE722},
 	{"camera.fill", 0xE722},
@@ -66,6 +69,7 @@ static const symbol symbols[] = {
 	{"clock.arrow.circlepath", 0xE81C},
 	{"clock.fill", 0xE823},
 	{"cloud", 0xE753},
+	{"cpu", 0xEEA1},
 	{"creditcard", 0xE8C7},
 	{"curlybraces", 0xE943},
 	{"doc", 0xE8A5},
@@ -99,6 +103,7 @@ static const symbol symbols[] = {
 	{"folder", 0xE8B7},
 	{"folder.fill", 0xE8D5},
 	{"forward.fill", 0xEB9D},
+	{"gamecontroller", 0xE7FC},
 	{"gear", 0xE713},
 	{"gearshape", 0xE713},
 	{"gearshape.2", 0xE9F5},

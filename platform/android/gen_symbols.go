@@ -206,6 +206,31 @@ var symbols = map[string]string{
 	"figure.rower":         "rowing",
 	"figure.yoga":          "self_improvement",
 	"figure.dance":         "sports_gymnastics",
+	// The Windows host's other names, and categories.
+	"person.crop.circle":       "account_circle",
+	"book":                     "menu_book",
+	"arrow.up.right.square":    "open_in_new",
+	"headphones":               "headphones",
+	"minus.circle":             "do_not_disturb_on",
+	"music.note":               "music_note",
+	"paintbrush":               "brush",
+	"scissors":                 "content_cut",
+	"shield":                   "shield",
+	"cpu":                      "memory",
+	"building.2":               "apartment",
+	"building.columns":         "account_balance",
+	"app.badge":                "app_badging",
+	"gamecontroller":           "sports_esports",
+	"arrow.counterclockwise":   "replay",
+	"arrowshape.turn.up.right": "forward",
+	"battery.100":              "battery_full",
+	"doc.on.clipboard":         "content_paste",
+	"doc.text":                 "description",
+	"ellipsis.bubble":          "sms",
+	"film":                     "theaters",
+	"keyboard":                 "keyboard",
+	"rectangle.grid.2x2":       "grid_view",
+	"square.stack":             "stacks",
 }
 
 // fills are the SF Symbols with a ".fill" variant here.
@@ -227,7 +252,9 @@ var fills = map[string]bool{
 	"arrowshape.turn.up.forward": true, "arrowshape.turn.up.backward": true,
 	"clock": true, "questionmark.bubble": true, "briefcase": true, "newspaper": true,
 	"bell.slash": true, "gearshape.2": true, "icloud.and.arrow.up": true, "moon.zzz": true,
-	"paintpalette": true,
+	"paintpalette": true, "person.crop.circle": true, "book": true, "minus.circle": true,
+	"paintbrush": true, "shield": true, "cpu": true, "building.2": true, "building.columns": true,
+	"app.badge": true, "gamecontroller": true, "doc.text": true, "ellipsis.bubble": true, "photo": true, "square.and.arrow.up": true,
 }
 
 // labels name the symbols for TalkBack where the Material symbol's name
@@ -263,6 +290,12 @@ var labels = map[string]string{
 	"power": "Power", "wand.and.stars": "Enhance", "figure.run": "Run", "figure.walk": "Walk",
 	"figure.hiking": "Hike", "figure.outdoor.cycle": "Cycle", "figure.pool.swim": "Swim",
 	"figure.rower": "Row", "figure.yoga": "Yoga", "figure.dance": "Dance",
+	"person.crop.circle": "Account", "book": "Book", "arrow.up.right.square": "Open",
+	"minus.circle": "Remove", "scissors": "Cut", "cpu": "Processor", "building.2": "Buildings",
+	"building.columns": "Institution", "app.badge": "App notifications", "gamecontroller": "Game",
+	"arrow.counterclockwise": "Undo", "arrowshape.turn.up.right": "Forward", "battery.100": "Battery",
+	"doc.on.clipboard": "Paste", "doc.text": "Document", "ellipsis.bubble": "Message", "film": "Film",
+	"rectangle.grid.2x2": "Grid", "square.stack": "Stack",
 }
 
 // label is the TalkBack label of an SF Symbol name.
