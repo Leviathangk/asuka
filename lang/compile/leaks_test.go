@@ -30,20 +30,28 @@ func TestLeaks(t *testing.T) {
 			if !ok {
 				t.Fatal("no // Output: block")
 			}
-			res := Files(map[string][]byte{path: src}, nil)
-			if err := res.Err(); err != nil {
-				t.Fatalf("compile:\n%v", err)
+			// What an env holds itself through depends on how it's built:
+			// as the debugger's code is too.
+			builds := []*Options{nil}
+			if strings.HasPrefix(filepath.Base(path), "held") {
+				builds = append(builds, &Options{NoOptimize: true})
 			}
-			out, err := Run(runner, res.Module, true, "", "-leaks")
-			cout, cerr := RunCWith(res.Module, nil, true, true, "", "-leaks")
-			if _, ok := cerr.(*exec.ExitError); cerr != nil && !ok {
-				t.Fatalf("the C backend: %v\n%s", cerr, cout)
-			}
-			if cout != out || (cerr == nil) != (err == nil) {
-				t.Fatalf("the VM and the compiled C disagree:\nVM (%v):\n%s\nC (%v):\n%s", err, out, cerr, cout)
-			}
-			if got := strings.TrimSpace(out); got != want {
-				t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+			for _, opts := range builds {
+				res := Files(map[string][]byte{path: src}, opts)
+				if err := res.Err(); err != nil {
+					t.Fatalf("compile:\n%v", err)
+				}
+				out, err := Run(runner, res.Module, true, "", "-leaks")
+				cout, cerr := RunCWith(res.Module, nil, true, true, "", "-leaks")
+				if _, ok := cerr.(*exec.ExitError); cerr != nil && !ok {
+					t.Fatalf("the C backend: %v\n%s", cerr, cout)
+				}
+				if cout != out || (cerr == nil) != (err == nil) {
+					t.Fatalf("the VM and the compiled C disagree:\nVM (%v):\n%s\nC (%v):\n%s", err, out, cerr, cout)
+				}
+				if got := strings.TrimSpace(out); got != want {
+					t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+				}
 			}
 		})
 	}

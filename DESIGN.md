@@ -28,7 +28,7 @@ large audience before 1.0.
 | Core language | C17 (core/) | Every platform's toolchain and FFI calls C; no runtime or GC of its own on the phone; a small WebAssembly build. |
 | Compiler | Go (lang/), part of the CLI | The device never compiles; the CLI and the language server share it. |
 | Running the app | Bytecode on the core's VM in development; C compiled with the core for release (lang/cgen) | Reloads keep state and views on every platform, physical phones included; releases run at native speed. |
-| Memory | Reference counting, copy on write; owners dispose explicitly | No GC pauses; values can't make cycles. |
+| Memory | Reference counting, copy on write; owners dispose explicitly | No GC pauses; values can't make cycles, and those a state's closure over its component makes are broken as the component goes (core/src/rt/cycle.c). |
 | Retained or immediate | Retained | Native widgets are retained objects that own focus, selection, IME, scroll and accessibility state. |
 | Reactivity | Fine-grained signals (alien-signals' algorithm, Solid's owners), no virtual tree | A write re-runs only what read it, and each binding sends only the prop it sets. |
 | Threads | The core runs on the platform's main thread; `spawn` runs values-only work on workers; a server with `workers` runs its handlers on loops of their own (rfcs/0020) | Native callbacks that need answers synchronously (list data sources, text field delegates, measurement) call straight into the core. |

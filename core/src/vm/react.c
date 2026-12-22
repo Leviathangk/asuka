@@ -2,6 +2,7 @@
 // memos, accessors, effects, cleanups, and tasks tied to owners.
 #include "vm/vm_int.h"
 #include "signal/signal.h"
+#include "rt/cycle.h"
 #include "vm/keep.h"
 #include "vm/path.h"
 
@@ -1479,6 +1480,73 @@ static ak_val b_store_acc(ak_val *a, uint32_t n) {
 	return (ak_val){.p = r};
 }
 
+// ---- Envs (rt/cycle.h) ----
+
+static ak_val b_env(ak_val *a, uint32_t n) {
+	AK_UNUSED(n);
+	ak_env_made(a[0].p);
+	return (ak_val){0};
+}
+
+static ak_val b_env_whole(ak_val *a, uint32_t n) {
+	AK_UNUSED(n);
+	ak_env_whole(a[0].p);
+	return (ak_val){0};
+}
+
+// refs calls each for the references o counts: exactly those its drop
+// releases (a count too many here would free what's held).
+static void refs(const ak_obj *o, ak_cycle_each each, void *ctx) {
+	switch ((ak_tag)o->tag) {
+	case AK_TAG_CELL: {
+		const cell *c = (const cell *)o;
+		if (c->kind == AK_K_REF) each(ctx, c->v.p);
+		if (is_follow(c)) {
+			each(ctx, ((const follow *)c)->update);
+			each(ctx, ((const follow *)c)->selfbox);
+		}
+		return;
+	}
+	case AK_TAG_MEMO: {
+		const memo *m = (const memo *)o;
+		if (m->kind == AK_K_REF) each(ctx, m->v.p);
+		each(ctx, m->c);
+		return;
+	}
+	case AK_TAG_ACC: {
+		const acc *a = (const acc *)o;
+		if (a->mode == ACC_PATH) {
+			const apath *p = a->v.p;
+			if (!p->own_row) each(ctx, p->row);
+			if (p->ri.ik == AK_K_REF) each(ctx, p->ri.last.p);
+			each(ctx, p->ri.parent);
+			each(ctx, p->root);
+			for (uint32_t i = 0; i < p->nargs; i++)
+				if (p->kinds[i] == AK_K_VOID || p->kinds[i] == AK_K_REF) each(ctx, p->args[i].p);
+		} else if (a->mode != ACC_VALUE || a->kind == AK_K_REF) {
+			each(ctx, a->v.p);
+		}
+		return;
+	}
+	default:
+		if (o->tag == AK_TAG_OPAQUE && ((const ak_opaque *)o)->drop == model_drop) {
+			each(ctx, ((const model *)o)->own);
+			each(ctx, ((const model *)o)->inner);
+		}
+	}
+}
+
+static bool own(const ak_obj *o) { return o->tag == AK_TAG_CELL || (o->tag == AK_TAG_ACC && ((const acc *)o)->mode == ACC_MODEL); }
+
+// clear lets go of a cell's value: nothing can read it any more.
+static void clear(ak_obj *o) {
+	cell *c = (cell *)o;
+	if (c->kind != AK_K_REF) return;
+	void *p = c->v.p;
+	c->v.p = NULL;
+	ak_release(p);
+}
+
 // ---- Setup ----
 
 static void err_retain(void *e) { ak_retain(e); }
@@ -1486,7 +1554,12 @@ static void err_release(void *e) { ak_release(e); }
 
 void ak_vm_react_init(void) {
 	ak_signal_set_error_refs(err_retain, err_release);
+	ak_cycle_refs = refs;
+	ak_cycle_clear = clear;
+	ak_cycle_own = own;
 	ak_builtin_register("ui.owner", b_owner);
+	ak_builtin_register("ui.env", b_env);
+	ak_builtin_register("ui.env_whole", b_env_whole);
 	ak_builtin_register("ui.handler", b_handler);
 	ak_builtin_register("ui.store_acc", b_store_acc);
 }

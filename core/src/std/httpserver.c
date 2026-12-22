@@ -60,6 +60,7 @@
 #include "std/std.h"
 #include "std/httpserver.h"
 #include "rt/sched.h"
+#include "rt/cycle.h"
 #include "base/thread.h"
 #include "signal/signal.h"
 #include "vm/vm.h"
@@ -1966,6 +1967,7 @@ static void loop_main(void *p) {
 	// goes, under its lock, before what it wakes.
 	ak_loop_set_wake(w->loop, NULL, NULL);
 	io_close(x);
+	ak_cycles_end();
 	ak_signal_graph_enter(NULL);
 	ak_loop *home = w->g->home;
 	ak_loop_enter(NULL);

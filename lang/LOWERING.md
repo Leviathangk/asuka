@@ -1143,7 +1143,15 @@ members made before it instead of the box, whose env would hold it in
 turn: a cycle nothing breaks as the component goes, as a memo's, a
 follow's and a load's owner breaks theirs. One that uses `self` or a
 member declared after it keeps the box, and all do in code built for
-the debugger, which reads any member in a closure's frame. Its `fn` members are
+the debugger, which reads any member in a closure's frame. Those cycles,
+and one a state is given (`onDone = () => close()`), the run time breaks:
+a store, and a component that may come to hold itself (a state whose
+type may hold a closure, a member's closure with the box), says so
+before its members are made (CALLB `ui.env(box)`) and once its env is
+whole (`ui.env_whole(env)`). As its owner goes, an env still held is
+looked into after the turn (core/src/rt/cycle.c): when only what it
+holds holds it, the states and boxes in it are emptied, and it goes. A
+closure of it held elsewhere keeps it, and works. Its `fn` members are
 functions taking the env first. A store is the same, and its value is
 its env. In a store's fns,
 `self` is the env.

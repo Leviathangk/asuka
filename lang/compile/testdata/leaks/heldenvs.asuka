@@ -1,0 +1,143 @@
+// A component or a store that comes to hold itself (a state given a
+// closure over it, a closure of a member declared later) goes with its
+// owner; a closure of it that something else holds still works after.
+
+struct Box { v: string }
+struct Act { name: string; run: (fn() -> string)? }
+
+var kept: [fn() -> string] = []
+
+component Assigned {
+  let a = Box(v: "z")
+  state f = () => "q"
+  Column { Text(f()); Button("Go") { on press { f = () => a.v } } }
+}
+component InStruct {
+  state n = 1
+  state act = Act(name: "none", run: none)
+  Button("Go") { on press { act = Act(name: "add", run: () => "{n}") } }
+}
+component InArray {
+  state n = 1
+  state fs: [fn() -> string] = []
+  Button("Go") { on press { fs.push(() => "{n + fs.count()}"); print(fs[0]()) } }
+}
+component Later { let f = [() => b.v]; let b = Box(v: "z"); Text(f[0]()) }
+component FnLater { fn g() -> string = b.v; let f = [() => g()]; let b = Box(v: "z"); Text(f[0]()) }
+
+// The state's closure holds a closure over a snapshot of the env.
+component ThroughSnapshot {
+  state f = () => "q"
+  let g = [() => peek(f)()]
+  Button("Go") { on press { f = () => "{g.count()}" } }
+}
+
+component Child(onReady: fn(fn() -> string)) {
+  let a = Box(v: "child")
+  state mine = () => "q"
+  Button("Ready") { on press { mine = () => a.v; onReady(() => a.v + mine()) } }
+}
+component Parent {
+  state got = () => "none"
+  Column { Text(got()); Child(onReady: f => { got = f }) }
+}
+
+// A prop it assigns, its own when its caller doesn't bind it.
+component AssignsProp {
+  let a = Box(v: "z")
+  prop f: fn() -> string = () => "q"
+  event fChange(f: fn() -> string)
+  Column { Text(f()); Button("Go") { on press { f = () => a.v } } }
+}
+
+component Toggled {
+  state on = true
+  Column {
+    Button("Off") { on press { on = false } }
+    if on { Assigned() }
+    if on { Assigned() }
+  }
+}
+
+store Session(name: string) {
+  state listeners: [fn() -> string] = []
+  let greet = [() => self.text()]
+  pub fn text() -> string = "{name} {listeners.count()}"
+  pub fn listen(f: fn() -> string) { listeners.push(f) }
+  pub fn listenSelf() { listeners.push(() => text()) }
+  pub fn hear() -> string = listeners.map(f => f()).joined(", ")
+}
+component Uses {
+  use s: Session
+  state n = 1
+  Button("Go") { on press { s.listen(() => "n{n}"); s.listenSelf(); print(s.hear()) } }
+}
+component Owns {
+  state n = 1
+  let s = Session(name: "own")
+  Button("Go") { on press { s.listen(() => "n{n}"); print(s.hear()) } }
+}
+
+component Outlives {
+  let a = Box(v: "still here")
+  state f = () => "q"
+  Button("Go") { on press { f = () => a.v; kept.push(() => f()) } }
+}
+
+component Closes {
+  state on = true
+  Column {
+    Button("Off") { on press { on = false } }
+    if on { Outlives() }
+  }
+}
+
+worker Keeps(name: string) {
+  var run = () => "q"
+  pub fn set() { run = () => name + "!" }
+  pub fn get() -> string = run()
+}
+
+app { Text("app") }
+
+test "a handler's" { let s = mount(Assigned()); s.tap("Go"); s.expect("z") }
+test "in a struct" { mount(InStruct()).tap("Go") }
+test "in an array" { let s = mount(InArray()); s.tap("Go"); s.tap("Go") }
+test "a member declared later" { mount(Later()).expect("z") }
+test "through a fn" { mount(FnLater()).expect("z") }
+test "through a snapshot" { mount(ThroughSnapshot()).tap("Go") }
+test "a child's, given its parent" { let s = mount(Parent()); s.tap("Ready"); s.expect("childchild") }
+test "a prop it assigns" { let s = mount(AssignsProp()); s.tap("Go"); s.expect("z") }
+test "gone before the test" { let s = mount(Toggled()); s.tap("Off"); s.expectNo("q") }
+test "a closure that outlives it" {
+  let s = mount(Closes())
+  s.tap("Go")
+  s.tap("Off")
+  s.tap("Off")
+  print(kept[0]())
+  kept = []
+}
+test "a store's" { mount(Uses(), provide: [Session(name: "s")]).tap("Go") }
+test "a store a component makes" { mount(Owns()).tap("Go") }
+test "a worker's" { let k = Keeps(name: "w"); await k.set(); print(await k.get()) }
+
+// Output:
+// ok a handler's
+// ok in a struct
+// 2
+// 3
+// ok in an array
+// ok a member declared later
+// ok through a fn
+// ok through a snapshot
+// ok a child's, given its parent
+// ok a prop it assigns
+// ok gone before the test
+// still here
+// ok a closure that outlives it
+// n1, s 2
+// ok a store's
+// n1
+// ok a store a component makes
+// w!
+// ok a worker's

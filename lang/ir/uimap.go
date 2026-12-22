@@ -39,6 +39,8 @@ const (
 
 	uiTask       = "ui.task"        // (closure) -> void: starts it as a task when the component mounts; cancelled when it goes
 	uiOwner      = "ui.owner"       // () -> owner?: the current owner, which a component that holds handlers keeps in its env
+	uiEnv        = "ui.env"         // (env's box) -> void: a component or store that may hold itself (holdsItself) is being made: its cycles are broken once the current owner goes (core/src/rt/cycle.h)
+	uiEnvWhole   = "ui.env_whole"   // (env) -> void: its env, whole: live while the owner is there
 	uiHandler    = "ui.handler"     // (async closure, owner?) -> closure: a handler of a component's event, its tasks held by the owner (none: the current one) and run where it's made
 	uiStoreAcc   = "ui.store_acc"   // (store cell/memo/acc, field int, kind int) -> acc: accessor of a store's member, unwrapping static store props directly to the member's cell/acc
 	uiUse        = "ui.use"         // (key string, required int) -> the value provided under key (a store); none, or an error when required

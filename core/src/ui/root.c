@@ -11,6 +11,7 @@
 // spare batch for what that writes, so the batch being applied is never
 // sent twice.
 #include "ui/ui_ext.h"
+#include "rt/cycle.h"
 #include "std/std.h"
 
 #include <stdlib.h>
@@ -679,6 +680,7 @@ static void dispatch(const ak_event *e) {
 		ak_batch_begin();
 		ak_ui_lifecycle(ev.i);
 		flush_after();
+		if (ev.i == AK_LIFECYCLE_MEMORY_WARNING) ak_cycles_run(true);
 		return;
 	}
 	if (ak_ext_dispatch(&ev)) return;  // a frame, a call's result, a URL, a share (ui_ext.h)

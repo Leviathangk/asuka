@@ -26,6 +26,7 @@
 //	asuka-run [-leaks] [-count] [-no-diag] [-diag-json] [-test [pattern]] module.akb
 #include "vm/vm.h"
 #include "rt/sched.h"
+#include "rt/cycle.h"
 #include "signal/signal.h"
 #include "ui/ui.h"
 #include "fake/uitest.h"
@@ -480,6 +481,7 @@ void ak_runner_run(const ak_func *f, ak_val *args, uint32_t nargs) {
 	ak_release(fut);
 	ak_owner_dispose(o);
 	settle(NULL);
+	ak_cycles_run(true);
 	ak_os_reset();
 	// What the test's app's mount set: the next test's app its own.
 	ak_locale_reset();

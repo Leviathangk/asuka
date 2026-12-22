@@ -210,6 +210,15 @@ static bool holds_values(const ak_obj *o) {
 	}
 }
 
+bool ak_obj_each_ref(const ak_obj *o, void (*each)(void *ctx, void *ref), void *ctx) {
+	if (!holds_values(o) && o->tag != AK_TAG_CLOSURE) return o->tag == AK_TAG_STR || o->tag == AK_TAG_BYTES;
+	walk_frame f;
+	uint32_t n = frame_at(&f, (ak_obj *)(uintptr_t)o);
+	for (uint32_t i = 0; i < n; i++)
+		if (!skip(&f, i)) each(ctx, f.x[i].p);
+	return true;
+}
+
 #define WALK_FRAMES 16
 
 // A walk's stack: the objects it's inside of but the one it's in, whose

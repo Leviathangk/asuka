@@ -2,6 +2,7 @@ package ir
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 
 	bc "github.com/egoist/asuka/lang/bytecode"
@@ -154,13 +155,114 @@ func (b *fb) newEnv(t *check.TypeName, whole bool) int {
 //
 // Closures that use a member made later, or self, need the whole env,
 // and so does the debugger, which reads any member in a closure's frame:
-// they keep the box.
+// they keep the box, and the run time breaks the cycle (holdsItself).
 func (b *fb) holding(t *check.TypeName, m *check.Member, env int, lower func()) {
-	if !b.l.opts.Locals && b.usesOnlyBefore(t, m) {
+	if b.snapshots(t, m) {
 		b.made, b.madeEnv = t, env
 		defer func() { b.made = nil }()
 	}
 	lower()
+}
+
+// snapshots reports whether the closures m's value holds capture an env
+// of the members before it (holding).
+func (b *fb) snapshots(t *check.TypeName, m *check.Member) bool {
+	return !b.l.opts.Locals && b.usesOnlyBefore(t, m)
+}
+
+// holdsItself reports whether t's env may come to hold itself, which the
+// run time then looks for as its owner goes (uiEnv): a state may be given
+// a closure over it, or a member's value has closures with its box. A
+// store's always may: what's below it is given it, and an env that's
+// live is where the look stops.
+func (b *fb) holdsItself(t *check.TypeName) bool {
+	if t.Comp.Store {
+		return true
+	}
+	for _, m := range t.Comp.Order {
+		switch m.Kind {
+		case check.StateMember:
+			if b.holdsClosures(m.Type, nil) {
+				return true
+			}
+		case check.PropMember:
+			if m.Assigned && b.holdsClosures(m.Type, nil) {
+				return true
+			}
+		case check.LetMember, check.ParamMember:
+		default:
+			continue
+		}
+		if m.Default != nil && b.usesEnv(m.Default) && !b.snapshots(t, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// usesEnv reports whether a closure in x, or x's own, uses the
+// component's members.
+func (b *fb) usesEnv(x syntax.Expr) bool {
+	ctx := b.l.info.Ctxs[unparen(x)]
+	return ctx != nil && ctx.UsesEnv || b.closesOverEnv(x)
+}
+
+// holdsClosures reports whether a value of type t may hold a closure:
+// any that isn't known not to (in: the types it's in, a recursive one's).
+func (b *fb) holdsClosures(t check.Type, in []*check.TypeName) bool {
+	switch t := b.subst.Apply(t).(type) {
+	case *check.Basic:
+		switch t {
+		case check.View, check.TestApp, check.Graphics:
+			return true
+		}
+		return false
+	case *check.Array:
+		return b.holdsClosures(t.Elem, in)
+	case *check.Set:
+		return b.holdsClosures(t.Elem, in)
+	case *check.Optional:
+		return b.holdsClosures(t.Elem, in)
+	case *check.Map:
+		return b.holdsClosures(t.Key, in) || b.holdsClosures(t.Elem, in)
+	case *check.Tree:
+		return b.holdsClosures(t.Key, in) || b.holdsClosures(t.Elem, in)
+	case *check.Tuple:
+		for _, e := range t.Elems {
+			if b.holdsClosures(e, in) {
+				return true
+			}
+		}
+		return false
+	case *check.Named:
+		if t.Obj.Kind != check.StructType && t.Obj.Kind != check.EnumType {
+			return true
+		}
+		for _, a := range t.Args {
+			if b.holdsClosures(a, in) {
+				return true
+			}
+		}
+		if slices.Contains(in, t.Obj) {
+			return false // as the one it's in says
+		}
+		in = append(in, t.Obj)
+		s := t.Subst()
+		for _, f := range t.Obj.Fields {
+			if b.holdsClosures(s.Apply(f.Type), in) {
+				return true
+			}
+		}
+		for _, c := range t.Obj.Cases {
+			for _, p := range c.Params {
+				if b.holdsClosures(s.Apply(p), in) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // usesOnlyBefore reports whether all m's initializer uses of t, through
@@ -305,6 +407,10 @@ func (b *fb) lowerComponent(t *check.TypeName) {
 	b.emit(op("KNONE"), none)
 	b.envBox = b.local(bc.KRef)
 	b.emit(op("VBOX"), b.envBox, none, int(bc.KRef))
+	itself := b.holdsItself(t)
+	if itself {
+		b.callBTo(uiEnv, bc.None, b.envBox)
+	}
 	for _, m := range comp.Order {
 		mark := b.mark()
 		b.at(m.Decl)
@@ -387,6 +493,9 @@ func (b *fb) lowerComponent(t *check.TypeName) {
 		b.release(mark)
 	}
 	b.envReg = b.publishEnv(t, true)
+	if itself {
+		b.callBTo(uiEnvWhole, bc.None, b.envReg)
+	}
 	b.noteMembers(comp.Order)
 	// What it provides, its effects and tasks.
 	for _, it := range comp.Body.Items {

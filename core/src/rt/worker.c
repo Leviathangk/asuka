@@ -40,6 +40,7 @@
 // run as it's made.
 #include "rt/sched.h"
 #include "rt/lib.h"
+#include "rt/cycle.h"
 #include "rt/worker.h"
 #include "base/thread.h"
 #include "signal/signal.h"
@@ -94,7 +95,7 @@ static void state_release(wstate *s) {
 	// In place, its state is the main thread's (where the last holder
 	// lets go: the handle or the cleanup).
 	if (s->inplace) {
-		ak_release(s->env.p);
+		ak_cycle_release(s->env.p);
 		ak_release(s->err);
 	}
 	if (!s->remote) {
@@ -168,7 +169,7 @@ static void run(void *p) {
 		c->c = NULL;
 		ak_loop_post(c->loop, deliver, c);
 	}
-	ak_release(env.p);
+	ak_cycle_release(env.p);  // a var may hold a closure over the worker
 	ak_release(err);
 	ak_release(s->init);
 	s->init = NULL;

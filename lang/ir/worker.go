@@ -48,14 +48,20 @@ func (b *fb) lowerWorker(t *check.TypeName) {
 	for _, m := range comp.Order {
 		mark := b.mark()
 		b.at(m.Decl)
+		env := -1
+		if b.closesOverEnv(m.Default) {
+			// It may call a closure of its own now: the env so far
+			// (lowerComponent's).
+			env = b.publishEnv(t, false)
+		}
 		switch m.Kind {
 		case check.LetMember:
 			r := b.local(b.kind(m.Type))
-			b.holding(t, m, -1, func() { b.value(m.Default, r) })
+			b.holding(t, m, env, func() { b.value(m.Default, r) })
 			b.memberRegs[m] = r
 		case check.VarMember:
 			r := b.local(bc.KRef)
-			b.holding(t, m, -1, func() {
+			b.holding(t, m, env, func() {
 				k := b.kind(m.Type)
 				b.emit(op("VBOX"), r, b.valueReg(b.value(m.Default, -1), k), int(k))
 			})

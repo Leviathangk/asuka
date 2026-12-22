@@ -56,7 +56,7 @@ void ak_loop_run_timers(ak_loop *l);
 // sockets, a server's), made as the loop first needs it and let go with
 // the loop (ak_loop_free calls drop). The main loop's modules keep theirs
 // in their own statics.
-enum { AK_LOOP_NET, AK_LOOP_COMMAND, AK_LOOP_HTTP, AK_LOOP_NSLOTS };
+enum { AK_LOOP_NET, AK_LOOP_COMMAND, AK_LOOP_HTTP, AK_LOOP_CYCLES, AK_LOOP_NSLOTS };
 void *ak_loop_slot(ak_loop *l, int key);
 void ak_loop_set_slot(ak_loop *l, int key, void *p, void (*drop)(void *p));
 // ak_loop_cancel_trim drops the loop's timer that gives memory back (a

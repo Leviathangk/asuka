@@ -1012,6 +1012,10 @@ typedef struct ak_opaque {
 } ak_opaque;
 
 void *ak_opaque_new(ak_tag tag, size_t size, void (*drop)(ak_opaque *));
+// ak_obj_each_ref calls each for every reference o holds (NULL ones
+// too, not a map's keys: strings); false for a runtime object, which has
+// its own.
+bool ak_obj_each_ref(const ak_obj *o, void (*each)(void *ctx, void *ref), void *ctx);
 
 // ---- Generic operations, by kind ----
 //
