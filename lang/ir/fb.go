@@ -89,6 +89,12 @@ type fb struct {
 	comp   *check.TypeName
 	envReg int
 	envBox int
+	// Lowering the value of a member that holds the closures it makes
+	// (holding): made is its component, store or worker, and the
+	// closures capture an env of the members before it, madeEnv (-1: made
+	// per closure), not the box, whose env would hold them in turn.
+	made    *check.TypeName
+	madeEnv int
 	// ownerReg: in the function of a component that holds handlers
 	// (check's Component.HoldsHandlers), the owner it was made under
 	// (ui.owner), which its env keeps after its members.
@@ -1073,6 +1079,13 @@ func (b *fb) makeClosure(s closure) int {
 		case b.envReg >= 0:
 			envCap = len(caps)
 			caps = append(caps, b.envReg)
+		case b.made != nil:
+			env := b.madeEnv
+			if env < 0 {
+				env = b.newEnv(b.made, false)
+			}
+			envCap = len(caps)
+			caps = append(caps, env)
 		case b.envBox >= 0:
 			envCap = len(caps)
 			envIsBox = true

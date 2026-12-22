@@ -102,10 +102,17 @@ func (b *fb) lowerFunc(f *check.Function, recv check.Type) {
 
 // compFunc is the function of a component (or a store): its arguments
 // are its header parameters, then its props, then its events' handlers.
-// publishEnv makes t's env of the members made so far (the others zero)
-// and puts it in the env's box, for the closures that read through it;
-// whole, it's in a local, the env from then on.
+// publishEnv makes t's env (newEnv) and puts it in the env's box, for the
+// closures that read through it.
 func (b *fb) publishEnv(t *check.TypeName, whole bool) int {
+	env := b.newEnv(t, whole)
+	b.emit(op("VSET"), b.envBox, env)
+	return env
+}
+
+// newEnv makes t's env of the members made so far (the others zero);
+// whole, it's in a local, the env from then on.
+func (b *fb) newEnv(t *check.TypeName, whole bool) int {
 	shape := b.l.envShapeOf(t, b.typ(t.Type))
 	var ks []bc.Kind
 	var regs []int
@@ -135,8 +142,64 @@ func (b *fb) publishEnv(t *check.TypeName, whole bool) int {
 	}
 	b.emit(op("NEWS"), env, shape, blk)
 	b.releaseRegs(blk, ks)
-	b.emit(op("VSET"), b.envBox, env)
 	return env
+}
+
+// holding lowers m's value (lower), which the env will hold with the
+// closures it makes. Capturing the env's box, they'd hold the env that
+// holds them: a cycle nothing breaks as the component goes (a memo's, a
+// follow's or a load's closure goes with its owner; a value's doesn't).
+// They capture an env of the members made before m instead: env, when
+// one's made already, else one each.
+//
+// Closures that use a member made later, or self, need the whole env,
+// and so does the debugger, which reads any member in a closure's frame:
+// they keep the box.
+func (b *fb) holding(t *check.TypeName, m *check.Member, env int, lower func()) {
+	if !b.l.opts.Locals && b.usesOnlyBefore(t, m) {
+		b.made, b.madeEnv = t, env
+		defer func() { b.made = nil }()
+	}
+	lower()
+}
+
+// usesOnlyBefore reports whether all m's initializer uses of t, through
+// the fns it names too, are members made before m: those declared
+// before it, and what the caller passes as it is.
+func (b *fb) usesOnlyBefore(t *check.TypeName, m *check.Member) bool {
+	before := map[*check.Member]bool{}
+	reached := false
+	for _, o := range t.Comp.Order {
+		reached = reached || o == m
+		passed := o.Kind == check.EventMember || o.Kind == check.PropMember && o.Default == nil && !o.Assigned
+		before[o] = !reached || o != m && passed
+	}
+	ok := true
+	fns := map[*check.Member]bool{}
+	var look func(n syntax.Node)
+	look = func(n syntax.Node) {
+		syntax.Inspect(n, func(n syntax.Node) bool {
+			switch n := n.(type) {
+			case *syntax.SelfExpr:
+				ok = false
+			case *syntax.Ident:
+				o, isM := b.l.info.Uses[n].(*check.Member)
+				switch {
+				case !isM || o.Owner != t:
+				case o.Kind == check.FnMember:
+					if !fns[o] {
+						fns[o] = true
+						look(o.Decl)
+					}
+				case !before[o]:
+					ok = false
+				}
+			}
+			return ok
+		})
+	}
+	look(m.Default)
+	return ok
 }
 
 // readsMemo reports whether x reads a memo of t's (a let that follows
@@ -245,11 +308,12 @@ func (b *fb) lowerComponent(t *check.TypeName) {
 	for _, m := range comp.Order {
 		mark := b.mark()
 		b.at(m.Decl)
+		env := -1
 		if b.readsMemo(m.Default, t) || runsNow(m) && b.closesOverEnv(m.Default) {
 			// A memo it reads is computed now, and so is what calls a
 			// closure of its own (ids.map(id => Row(id, api))): each reads
 			// the members through the env's box. Give it the env so far.
-			b.publishEnv(t, false)
+			env = b.publishEnv(t, false)
 		}
 		switch m.Kind {
 		case check.ParamMember, check.PropMember:
@@ -264,16 +328,25 @@ func (b *fb) lowerComponent(t *check.TypeName) {
 			r := b.memberRegs[m]
 			skip := b.f.NewLabel()
 			b.emitJump(op("JSOME"), r, skip)
-			if m.IsSlot() {
-				b.move(r, b.builder(m.Default))
-			} else {
-				b.move(r, b.accessor(m.Default, m.Type))
-			}
+			b.holding(t, m, env, func() {
+				if m.IsSlot() {
+					b.move(r, b.builder(m.Default))
+				} else {
+					b.move(r, b.accessor(m.Default, m.Type))
+				}
+			})
 			b.f.Place(skip)
 		case check.StateMember:
 			key := b.l.str(t.Name() + "." + m.Name() + initKey(m.Default))
 			r := b.local(bc.KRef)
-			b.state(r, m.Decl, m.Default, b.l.info.Ctxs[m.Default], m.Type, m.Follows, m.Self, key)
+			state := func() {
+				b.state(r, m.Decl, m.Default, b.l.info.Ctxs[m.Default], m.Type, m.Follows, m.Self, key)
+			}
+			if m.Follows || m.Default == nil {
+				state()
+			} else {
+				b.holding(t, m, env, state)
+			}
 			b.memberRegs[m] = r
 		case check.LetMember:
 			switch {
@@ -294,7 +367,7 @@ func (b *fb) lowerComponent(t *check.TypeName) {
 				b.memberRegs[m] = r
 			default:
 				r := b.local(b.kind(m.Type))
-				b.value(m.Default, r)
+				b.holding(t, m, env, func() { b.value(m.Default, r) })
 				b.memberRegs[m] = r
 			}
 		case check.UseMember:

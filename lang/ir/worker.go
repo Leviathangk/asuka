@@ -51,13 +51,14 @@ func (b *fb) lowerWorker(t *check.TypeName) {
 		switch m.Kind {
 		case check.LetMember:
 			r := b.local(b.kind(m.Type))
-			b.value(m.Default, r)
+			b.holding(t, m, -1, func() { b.value(m.Default, r) })
 			b.memberRegs[m] = r
 		case check.VarMember:
-			k := b.kind(m.Type)
-			v := b.valueReg(b.value(m.Default, -1), k)
 			r := b.local(bc.KRef)
-			b.emit(op("VBOX"), r, v, int(k))
+			b.holding(t, m, -1, func() {
+				k := b.kind(m.Type)
+				b.emit(op("VBOX"), r, b.valueReg(b.value(m.Default, -1), k), int(k))
+			})
 			b.memberRegs[m] = r
 		}
 		b.release(mark)

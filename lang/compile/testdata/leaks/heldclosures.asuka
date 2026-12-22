@@ -1,0 +1,65 @@
+// A closure a member holds uses the members before it: it goes with its
+// component, store or worker, which doesn't hold itself through it.
+
+struct Box { v: string }
+struct Act { run: fn() -> string }
+
+component HeldLet { let a = Box(v: "z"); let f = () => a.v; Text(f()) }
+component HeldArray { let a = Box(v: "z"); let fs = [() => a.v]; Text(fs[0]()) }
+component HeldStruct { let a = Box(v: "z"); let act = Act(run: () => a.v); Text(act.run()) }
+component ThroughFn { let a = Box(v: "z"); fn g() -> string = a.v + "!"; let f = [() => g()]; Text(f[0]()) }
+component HeldState { let a = Box(v: "z"); state f = () => a.v; Text(f()) }
+component PropDefault { prop a: string = "z"; prop b: string = a + "!"; Text(b) }
+component RunsNow { let a = Box(v: "z"); let b = ["k"].map(k => Act(run: () => a.v + k)); Text(b[0].run()) }
+component PassedLater { let f = [() => name + "!"]; prop name: string; Text(f[0]()) }
+component Passes { PassedLater { name: "z" } }
+
+// What it reads is what changes: the same cells, not copies of them.
+component Live {
+  state n = 1
+  let read = [() => peek(n)]
+  Button("Add") { on press { n += 1; print(read[0]()) } }
+}
+
+store Kept(name: string) {
+  let a = Box(v: name)
+  pub let f = [() => a.v]
+}
+component InStore { use k: Kept; Text(k.f[0]()) }
+
+worker Greeter(name: string) {
+  let hello = ["hi "].map(h => h + name)
+  let greet = [() => hello[0]]
+  var bye = [() => "bye " + name]
+  pub fn both() -> string = greet[0]() + ", " + bye[0]()
+}
+
+app { Text("app") }
+
+test "a let" { mount(HeldLet()).expect("z") }
+test "an array" { mount(HeldArray()).expect("z") }
+test "a struct" { mount(HeldStruct()).expect("z") }
+test "through a fn" { mount(ThroughFn()).expect("z!") }
+test "a state" { mount(HeldState()).expect("z") }
+test "a prop's default" { mount(PropDefault()).expect("z!") }
+test "an initializer's call" { mount(RunsNow()).expect("zk") }
+test "a prop declared later" { mount(Passes()).expect("z!") }
+test "what changes" { let s = mount(Live()); s.tap("Add"); s.tap("Add") }
+test "a store" { mount(InStore(), provide: [Kept(name: "z")]).expect("z") }
+test "a worker" { print(await Greeter(name: "Bo").both()) }
+
+// Output:
+// ok a let
+// ok an array
+// ok a struct
+// ok through a fn
+// ok a state
+// ok a prop's default
+// ok an initializer's call
+// ok a prop declared later
+// 2
+// 3
+// ok what changes
+// ok a store
+// hi Bo, bye Bo
+// ok a worker

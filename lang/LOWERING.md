@@ -1136,7 +1136,14 @@ the env is whole (its lets' memos) capture a box (VBOX) the env is put
 in (VSET) once it's made, the rest the env itself. An initializer
 that runs as the component is made and reads a memo, or calls a closure of
 its own that uses the members (`let rows = ids.map(id => Row(id, api))`),
-has the env of the members made so far put in the box first. Its `fn` members are
+has the env of the members made so far put in the box first. A closure
+the env itself holds (a value let's, a state's first value's, a prop's
+default's: `let f = () => a.v`, `prop b = a + "!"`) captures an env of the
+members made before it instead of the box, whose env would hold it in
+turn: a cycle nothing breaks as the component goes, as a memo's, a
+follow's and a load's owner breaks theirs. One that uses `self` or a
+member declared after it keeps the box, and all do in code built for
+the debugger, which reads any member in a closure's frame. Its `fn` members are
 functions taking the env first. A store is the same, and its value is
 its env. In a store's fns,
 `self` is the env.
