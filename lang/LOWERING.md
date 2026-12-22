@@ -1133,7 +1133,10 @@ holds those handlers' tasks; the closures between it and such a handler
 capture the env to reach it. The closures the
 component makes reach its members through the env: those made before
 the env is whole (its lets' memos) capture a box (VBOX) the env is put
-in (VSET) once it's made, the rest the env itself. Its `fn` members are
+in (VSET) once it's made, the rest the env itself. An initializer
+that runs as the component is made and reads a memo, or calls a closure of
+its own that uses the members (`let rows = ids.map(id => Row(id, api))`),
+has the env of the members made so far put in the box first. Its `fn` members are
 functions taking the env first. A store is the same, and its value is
 its env. In a store's fns,
 `self` is the env.

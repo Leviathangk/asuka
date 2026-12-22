@@ -1,0 +1,36 @@
+// An initializer that runs as its component or store is made, and calls
+// a closure that uses the members before it: the closure reads them from
+// the env so far.
+
+struct Box { v: string; by: string }
+
+store Kept(name: string) { pub state n = 1 }
+struct Held { id: string; kept: Kept }
+
+component Struct { let a = Box(v: "z", by: "y"); let b = ["k"].map(k => Box(v: k, by: a.v)); Text(b[0].by) }
+component HeldClosure { let a = Box(v: "z", by: "y"); let f = () => a.v; let b = f(); Text(b) }
+component HeldArray { let a = Box(v: "z", by: "y"); let fs = [() => a.v]; let b = fs[0](); Text(b) }
+component FnMember { let a = Box(v: "z", by: "y"); fn g() -> string = a.v + "!"; let b = g(); Text(b) }
+component FnInClosure { let a = Box(v: "z", by: "y"); fn g() -> string = a.v + "!"; let b = ["k"].map(k => Box(v: k, by: g())); Text(b[0].by) }
+component StateInit { let a = Box(v: "z", by: "y"); state b = ["k"].map(k => Box(v: k, by: a.v)); Text(b[0].by) }
+component StateSeed { state s = "z"; state b = peek(["k"].map(k => Box(v: k, by: s))); Text(b[0].by) }
+component Stores { let a = Kept("z"); let b = ["k"].map(k => Held(id: k, kept: a)); Text("{b[0].kept.n}") }
+component Nested { let a = Box(v: "z", by: "y"); let b = ["k"].map(k => ["m"].map(m => Box(v: m, by: a.v))); Text(b[0][0].by) }
+
+store Group {
+  let a = Kept("z")
+  pub let b = ["k"].map(k => Held(id: k, kept: a))
+}
+component InStore { use g: Group; Text("{g.b[0].kept.n}") }
+
+app { Text("app") }
+test "Struct" { mount(Struct()).expect("z") }
+test "HeldClosure" { mount(HeldClosure()).expect("z") }
+test "HeldArray" { mount(HeldArray()).expect("z") }
+test "FnMember" { mount(FnMember()).expect("z!") }
+test "FnInClosure" { mount(FnInClosure()).expect("z!") }
+test "StateInit" { mount(StateInit()).expect("z") }
+test "StateSeed" { mount(StateSeed()).expect("z") }
+test "Stores" { mount(Stores()).expect("1") }
+test "Nested" { mount(Nested()).expect("z") }
+test "InStore" { mount(InStore(), provide: [Group()]).expect("1") }

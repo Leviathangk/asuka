@@ -157,6 +157,39 @@ func (b *fb) readsMemo(x syntax.Expr, t *check.TypeName) bool {
 	return found
 }
 
+// runsNow reports whether m's initializer runs as its component or store
+// is made: a state's that doesn't follow, and a let's that's a value, not
+// a memo, a path or a load.
+func runsNow(m *check.Member) bool {
+	switch m.Kind {
+	case check.StateMember:
+		return !m.Follows
+	case check.LetMember:
+		return !m.Memo && !m.Path && !isLoad(m.Default)
+	}
+	return false
+}
+
+// closesOverEnv reports whether a closure in x, passed to what x calls,
+// uses the component's or store's members. (x a closure itself isn't
+// called yet.)
+func (b *fb) closesOverEnv(x syntax.Expr) bool {
+	if x == nil {
+		return false
+	}
+	x = unparen(x)
+	found := false
+	syntax.Inspect(x, func(n syntax.Node) bool {
+		if n != nil && n != syntax.Node(x) {
+			if ctx := b.l.info.Ctxs[n]; ctx != nil && ctx.UsesEnv && ctx.IsClosure() {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
 func (l *Lowerer) compFunc(t *check.TypeName, typ check.Type) int {
 	key := fmt.Sprintf("comp|%p", t)
 	name := t.Name()
@@ -212,9 +245,10 @@ func (b *fb) lowerComponent(t *check.TypeName) {
 	for _, m := range comp.Order {
 		mark := b.mark()
 		b.at(m.Decl)
-		if b.readsMemo(m.Default, t) {
-			// A memo it reads is computed now, and its thunk reads what it
-			// reads through the env's box: give it the env so far.
+		if b.readsMemo(m.Default, t) || runsNow(m) && b.closesOverEnv(m.Default) {
+			// A memo it reads is computed now, and so is what calls a
+			// closure of its own (ids.map(id => Row(id, api))): each reads
+			// the members through the env's box. Give it the env so far.
 			b.publishEnv(t, false)
 		}
 		switch m.Kind {
