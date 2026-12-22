@@ -196,7 +196,7 @@ class AsukaRuntime internal constructor(
         val t = ContextThemeWrapper(base, R.style.Theme_Asuka)
         if (!com.google.android.material.color.DynamicColors.isDynamicColorAvailable()) return t
         val seed = accent
-        return when {
+        val scheme = when {
             wallpaperColors -> com.google.android.material.color.DynamicColors.wrapContextIfAvailable(t)
             seed != null -> com.google.android.material.color.DynamicColors.wrapContextIfAvailable(t,
                 com.google.android.material.color.DynamicColorsOptions.Builder().setContentBasedSource(seed).build()).also {
@@ -207,6 +207,8 @@ class AsukaRuntime internal constructor(
             }
             else -> t
         }
+        if (scheme !== t) scheme.theme.applyStyle(R.style.ThemeOverlay_Asuka_Scheme, true)
+        return scheme
     }
 
     /** A context for a dialog over act: the activity's window, the app's colors. */

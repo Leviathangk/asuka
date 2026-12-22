@@ -1284,7 +1284,7 @@ fun AsukaRuntime.styled(a: AsukaAction): CharSequence {
 
 fun AsukaRuntime.showMenu(n: AsukaNode) {
     val act = activity ?: return
-    val m = PopupMenu(act, n.outer)
+    val m = PopupMenu(dialogContext(act), n.outer) // in the app's colors, not the activity's
     // Before Android 10 a popup menu can't show its items' icons.
     if (fillMenu(m.menu, n.actions) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) m.setForceShowIcon(true)
     val id = n.id

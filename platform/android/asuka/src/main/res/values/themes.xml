@@ -6,6 +6,14 @@
         <item name="actionMenuTextAppearance">@style/TextAppearance.Asuka.ActionMenu</item>
     </style>
 
+    <!-- Over a color scheme from the accent or the wallpaper: it gives the
+         platform's own widgets (a popup menu's checks) the primary
+         container's color for what's on, which hardly shows on a menu. The
+         primary, as Material's own widgets and Theme.Asuka have it. -->
+    <style name="ThemeOverlay.Asuka.Scheme" parent="">
+        <item name="android:colorControlActivated">?attr/colorPrimary</item>
+    </style>
+
     <!-- The share sheet (AsukaShareActivity): see-through, the other app
          behind its scrim and bottom sheet. -->
     <style name="Theme.Asuka.ShareSheet" parent="Theme.Asuka">

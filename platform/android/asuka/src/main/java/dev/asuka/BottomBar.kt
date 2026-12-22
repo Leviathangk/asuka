@@ -172,7 +172,7 @@ class AsukaScreenBar(private val screen: AsukaScreen, private val rt: AsukaRunti
             if (cur.submenu) {
                 // With children, it opens them as a menu.
                 val act = rt.activity ?: return@setOnClickListener
-                val m = PopupMenu(act, v)
+                val m = PopupMenu(rt.dialogContext(act), v)
                 // Before Android 10 a popup menu can't show its items' icons.
                 if (rt.fillMenu(m.menu, cur.items) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) m.setForceShowIcon(true)
                 m.setOnMenuItemClickListener { item ->
