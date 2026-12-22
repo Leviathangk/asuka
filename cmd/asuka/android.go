@@ -351,8 +351,13 @@ func (t *androidToolchain) gradleCommand(src string, extra, args []string) (name
 		env = append(env, "JAVA_HOME="+t.javaHome)
 	}
 	// Its plain console, not -q: the tasks it runs, which asuka draws
-	// as they go (gradleLine).
-	cmdArgs = []string{"--console=plain"}
+	// as they go (gradleLine). No file watching: a daemon still running
+	// from an earlier build trusts the system's file events for what
+	// changed since, and the host's sources are written right before it
+	// builds. Events that come late (macOS's took 40 seconds on a busy
+	// Mac) made it publish the old library as the new version, which
+	// stays in the cache.
+	cmdArgs = []string{"--console=plain", "--no-watch-fs"}
 	for _, a := range args {
 		if k, v, ok := strings.Cut(strings.TrimPrefix(a, "-P"), "="); ok && strings.HasPrefix(a, "-P") {
 			env = append(env, "ORG_GRADLE_PROJECT_"+k+"="+v)
