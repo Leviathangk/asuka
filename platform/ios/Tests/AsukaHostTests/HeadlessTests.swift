@@ -791,6 +791,40 @@ struct Reader {
         XCTAssertNil(AsukaList.move([1, 2], [1, 2]))
     }
 
+    /// iOS 26's scroll edge effect goes behind the header pinned over its
+    /// rows, and no other: at rest the first section's header is at the
+    /// list's top too, above its rows, and the effect would blur what's
+    /// around it (a large title, the first row).
+    func testListPinnedHeaderEdge() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("iOS 26's scroll edge effect") }
+        let r = root()
+        let list = make(.list)
+        rt.insert(r, child: list, index: 0)
+        frame(list, CGRect(x: 0, y: 0, width: 320, height: 200))
+        let l = rt.nodes[list]!.list!
+        // A grid's header has no space above it, whatever's over the list.
+        l.setGrid(columns: 2, gap: 0)
+        l.update(Array(1...40), sections: [(start: 0, id: 100), (start: 20, id: 200)])
+        l.applyPending()
+        l.collection.layoutIfNeeded()
+        let kind = UICollectionView.elementKindSectionHeader
+        func pinned() -> [Int] {
+            l.collection.indexPathsForVisibleSupplementaryElements(ofKind: kind).filter {
+                (l.collection.supplementaryView(forElementKind: kind, at: $0) as! AsukaListCell).edgeInteraction != nil
+            }.map(\.section)
+        }
+        func scroll(_ y: CGFloat) {
+            l.collection.contentOffset.y = y - l.collection.adjustedContentInset.top
+            l.collection.layoutIfNeeded()
+        }
+        XCTAssertFalse(l.collection.indexPathsForVisibleSupplementaryElements(ofKind: kind).isEmpty)
+        XCTAssertEqual(pinned(), []) // at rest
+        scroll(60)
+        XCTAssertEqual(pinned(), [0]) // over its rows
+        scroll(0)
+        XCTAssertEqual(pinned(), []) // and back
+    }
+
     /// A zoomable Scroll: UIKit's zoom between MinZoom and MaxZoom, its
     /// content laid out at 1 and placed at the zoom (centered while it's
     /// smaller); ZoomTo's zoom isn't reported, the user's is.

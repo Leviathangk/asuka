@@ -51,6 +51,7 @@ void asuka_free_string(char *s) { free(s); }
 void asuka_free(void *p) { free(p); }
 void asuka_list_bind(uint32_t list, int64_t index, uint32_t cell) { (void)list, (void)index, (void)cell; }
 void asuka_run_posted(void) {}
+void asuka_measure_max(float maxWidth, float maxHeight) { (void)maxWidth, (void)maxHeight; }
 void asuka_setenv(const char *key, const char *value) { (void)key, (void)value; }
 void asuka_set_app_dir(const char *path) { (void)path; }
 void asuka_set_dir(int kind, const char *path) { (void)kind, (void)path; }

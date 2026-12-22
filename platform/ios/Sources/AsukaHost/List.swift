@@ -349,16 +349,22 @@ final class AsukaWeakList {
         if abs(collection.contentOffset.y - maxOffsetY) > 0.5 { collection.setNeedsLayout() }
     }
 
-    /// The header pinned at the top is an element over the content: iOS
-    /// 26's scroll edge effect goes behind it, not over it (it would blur
-    /// it away). Only that one: the effect's region (which takes touches)
-    /// reaches as far down as its elements do.
+    /// The header pinned at the top, over its rows, is an element over the
+    /// content: iOS 26's scroll edge effect goes behind it, not over it (it
+    /// would blur it away). Only that one: the effect's region (which takes
+    /// touches) reaches as far down as its elements do.
     private func pinEdgeElements() {
         guard #available(iOS 26.0, tvOS 26.0, *), hasSections else { return }
         let top = collection.contentOffset.y + collection.adjustedContentInset.top
         let pin = appearance != .insetGrouped
-        for case let c as AsukaListCell in collection.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader) {
-            let pinned = pin && abs(c.frame.minY - top) < 0.5
+        let kind = UICollectionView.elementKindSectionHeader
+        for path in collection.indexPathsForVisibleSupplementaryElements(ofKind: kind) {
+            guard let c = collection.supplementaryView(forElementKind: kind, at: path) as? AsukaListCell else { continue }
+            // At the top, and its rows gone under it: the first section's
+            // header is at the top of a list that isn't scrolled too, with
+            // nothing under it for the effect to blur but the large title
+            // and the first row.
+            let pinned = pin && abs(c.frame.minY - top) < 0.5 && coversRows(c, path.section)
             if pinned, c.edgeInteraction == nil {
                 let i = UIScrollEdgeElementContainerInteraction()
                 i.scrollView = collection
@@ -370,6 +376,14 @@ final class AsukaWeakList {
                 c.edgeInteraction = nil
             }
         }
+    }
+
+    /// Whether a section's header lies over its rows, not above them.
+    @available(iOS 26.0, tvOS 26.0, *)
+    private func coversRows(_ header: UIView, _ section: Int) -> Bool {
+        guard section < collection.numberOfSections, collection.numberOfItems(inSection: section) > 0,
+              let first = collection.layoutAttributesForItem(at: IndexPath(item: 0, section: section)) else { return false }
+        return first.frame.minY < header.frame.maxY - 0.5
     }
 
     func scrollViewDidScroll(_ s: UIScrollView) {
