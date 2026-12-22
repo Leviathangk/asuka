@@ -396,7 +396,9 @@ class AsukaSwipeRow(private val rt: AsukaRuntime, val cell: AsukaCell) : FrameLa
             if (newState == SwipeableListItem.STATE_SWIPE_PRIMARY_ACTION) run(if (revealableListItem === leadingReveal) -1L else 0L)
         }
 
-        private fun surface() = MaterialColors.getColor(context, when {
+        // The runtime's theme, not the row's context: that one stays the
+        // theme the row was made in after a dark mode change.
+        private fun surface() = MaterialColors.getColor(rt.themed, when {
             chosen -> com.google.android.material.R.attr.colorSecondaryContainer
             place == WATCH -> com.google.android.material.R.attr.colorSurfaceContainer
             else -> com.google.android.material.R.attr.colorSurface

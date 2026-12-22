@@ -187,8 +187,8 @@ class AsukaPageDots(private val rt: AsukaRuntime, private val id: Int) : View(rt
 
     override fun onDraw(canvas: Canvas) {
         if (count == 0) return
-        val on = MaterialColors.getColor(this, androidx.appcompat.R.attr.colorPrimary)
-        val off = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY)
+        val on = MaterialColors.getColor(rt.themed, androidx.appcompat.R.attr.colorPrimary, Color.BLUE)
+        val off = MaterialColors.getColor(rt.themed, com.google.android.material.R.attr.colorOnSurfaceVariant, Color.GRAY)
         val start = (width - count * cell) / 2 + cell / 2
         val cy = height / 2f
         val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
