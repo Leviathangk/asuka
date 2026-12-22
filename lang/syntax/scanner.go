@@ -523,6 +523,20 @@ redo:
 		default:
 			tok = PERIOD
 		}
+	case '`':
+		// JavaScript's template string: one error, not one for each of
+		// its characters.
+		s.error(start, diag.InvalidCharacter, "a string isn't in backquotes: write \"Hello, {name}\", and \"\"\"…\"\"\" for one of several lines")
+		end := strings.IndexByte(s.src[s.offset:], '`')
+		if end < 0 {
+			if end = strings.IndexByte(s.src[s.offset:], '\n'); end < 0 {
+				end = len(s.src) - s.offset
+			}
+			end--
+		}
+		for to := s.offset + end; s.offset <= to && s.ch != eof; {
+			s.next()
+		}
 	default:
 		if ch == '\uFEFF' {
 			goto redo

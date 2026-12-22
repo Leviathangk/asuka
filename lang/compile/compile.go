@@ -287,7 +287,7 @@ func Dir(dir string, opts *Options) (*Result, error) {
 		if len(root.others) > 0 {
 			return nil, fmt.Errorf("no .asuka files in %s for %s (its files are other platforms')", dir, opts.Platform.Or().Title())
 		}
-		return nil, fmt.Errorf("no .asuka files in %s", dir)
+		return nil, fmt.Errorf("no .asuka files in %s: asuka new <dir> makes an app", dir)
 	}
 	return l.compile(root), nil
 }

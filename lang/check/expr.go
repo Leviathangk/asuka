@@ -283,7 +283,7 @@ func (c *Checker) unknownName(e *syntax.Ident) {
 		}
 		return
 	}
-	c.errorf(e, diag.UndefinedName, "unknown name %s%s", e.Name, c.suggest(e.Name))
+	c.errorHint(e, diag.UndefinedName, c.suggest(e.Name), "unknown name %s", e.Name)
 }
 
 // enclosingStatic is the type whose static fn is being checked, or nil.
@@ -1481,7 +1481,7 @@ func (c *Checker) valueMember(e *syntax.MemberExpr, t Type, name string) Type {
 			c.info.Selections[e] = &Selection{Kind: SelErrorMessage, Recv: t}
 			return String
 		}
-		c.errorf(e.Name, diag.UnknownMember, "%s has no %s%s", typeString(t), name, c.memberSuggest(t, name))
+		c.errorHint(e.Name, diag.UnknownMember, c.memberSuggest(t, name), "%s has no %s", typeString(t), name)
 		return Invalid
 	}
 	if id, ok := unparen(e.X).(*syntax.Ident); ok && t == Ref {
@@ -1510,7 +1510,7 @@ func (c *Checker) valueMember(e *syntax.MemberExpr, t Type, name string) Type {
 		c.errorf(e.Name, diag.NotAValue, "%s is a method of %s: call it, %s()", name, typeString(t), name)
 		return Invalid
 	}
-	c.errorf(e.Name, diag.UnknownMember, "%s has no %s%s", typeString(t), name, c.memberSuggest(t, name))
+	c.errorHint(e.Name, diag.UnknownMember, c.memberSuggest(t, name), "%s has no %s", typeString(t), name)
 	return Invalid
 }
 
@@ -1561,6 +1561,11 @@ func tupleElemNames(n int) string {
 }
 
 func (c *Checker) memberSuggest(t Type, name string) string {
+	if _, own := t.(*Named); !own {
+		if help := habitMethod(t, name); help != "" {
+			return help
+		}
+	}
 	var names []string
 	if n, ok := t.(*Named); ok {
 		for _, f := range n.Obj.Fields {
@@ -2139,6 +2144,10 @@ func (c *Checker) binary(e *syntax.BinaryExpr, want Type) Type {
 		}
 		if IsNumeric(xt) && IsNumeric(yt) {
 			c.mixedNumbers(e, xt, yt)
+			return Invalid
+		}
+		if e.Op == syntax.ADD && (xt == String) != (yt == String) {
+			c.errorf(e, diag.BadOperand, "+ doesn't take %s and %s: put a value in a string, \"{x} items\"", aType(xt), aType(yt))
 			return Invalid
 		}
 		c.errorf(e, diag.BadOperand, "%s doesn't take %s and %s", e.Op, aType(xt), aType(yt))

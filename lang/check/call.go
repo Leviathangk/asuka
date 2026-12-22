@@ -1579,7 +1579,7 @@ func (c *Checker) methodCall1(e *syntax.CallExpr, fn *syntax.MemberExpr, xt Type
 		c.checkArgsLoosely(e)
 		return Invalid
 	}
-	c.errorf(fn.Name, diag.UnknownMember, "%s has no method %s%s", typeString(xt), name, c.memberSuggest(xt, name))
+	c.errorHint(fn.Name, diag.UnknownMember, c.memberSuggest(xt, name), "%s has no method %s", typeString(xt), name)
 	c.checkArgsLoosely(e)
 	return Invalid
 }

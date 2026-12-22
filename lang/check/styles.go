@@ -221,7 +221,7 @@ func (c *Checker) styleItems(items []syntax.Item, d *StyleDef, state string) []*
 			m := c.styleMember(s.Name.Name)
 			switch {
 			case m == nil:
-				c.errorf(s.Name, diag.UnknownProp, "a style holds style props, and %s isn't one%s", s.Name.Name, c.propSuggest(c.styleComp(), s.Name.Name))
+				c.errorHint(s.Name, diag.UnknownProp, c.propSuggest(c.styleComp(), s.Name.Name), "a style holds style props, and %s isn't one", s.Name.Name)
 			case state != "" && (s.Name.Name == "keys" || s.Name.Name == "actions"):
 				c.errorf(s.Name, diag.InvalidVariant, "%s don't change with a state: set them outside %s { … }", s.Name.Name, state)
 				m = nil

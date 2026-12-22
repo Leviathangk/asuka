@@ -1,0 +1,48 @@
+// What other languages and frameworks call things: answered with
+// Asuka's name for it, or how it's written (lang/check/habits.go).
+
+fn missing() -> string? = null // ERROR "unknown name null \(did you mean none\?\)"
+fn swift() -> string? = nil // ERROR "unknown name nil \(did you mean none\?\)"
+
+fn text(a: String) {} // ERROR "unknown type String: write string"
+fn count(a: number) {} // ERROR "unknown type number: write int, or float"
+fn yes(a: boolean) {} // ERROR "unknown type boolean: write bool"
+fn array(a: Array<int>) {} // ERROR "unknown type Array: an array of T is \[T\]"
+fn map(a: Map<string, int>) {} // ERROR "unknown type Map: a map from K to V is \[K: V\]"
+
+fn methods(xs: [int], s: string) {
+  print("{xs.length}") // ERROR "\[int\] has no length \(did you mean count\?\)"
+  print("{xs.includes(1)}") // ERROR "has no method includes \(did you mean contains\?\)"
+  xs.forEach(x => print("{x}")) // ERROR "has no method forEach: write for x in xs"
+  print(s.toUpperCase()) // ERROR "string has no method toUpperCase \(did you mean upper\?\)"
+  print(s.startsWith("a")) // ERROR "string has no method startsWith \(did you mean hasPrefix\?\)"
+  console.log(s) // ERROR "unknown name console: print"
+  print("n: " + 3) // ERROR "\+ doesn't take a string and an int: put a value in a string"
+}
+
+// A slip in a name of the program's own is still the slip.
+fn slip(size: int) -> int = siz // ERROR "did you mean size\?"
+
+struct Pantry {
+  jars: int = 0
+}
+
+fn own(p: Pantry) -> int = p.length // ERROR "Pantry has no length"
+
+component Views {
+  state draft = ""
+  state on = false
+
+  VStack { Text("a") } // ERROR "unknown name VStack \(did you mean Column\?\)"
+  Button("Add") { onClick: () => {} } // ERROR "Button has no prop onClick: an event is handled with on, on press"
+  Button("Add") { onTap: () => {} } // ERROR "an event is handled with on, on press"
+  Button("Add") { on tap {} } // ERROR "Button has no event tap \(did you mean press\?\)"
+  Text("a") { onTap: () => {} } // ERROR "Text has no prop onTap: put it in a View that takes the press"
+  Text("a") { fontSize: 12 } // ERROR "Text has no prop fontSize: font says it all"
+  View { backgroundColor: #fff } // ERROR "did you mean background\?"
+  View { onFling: 1 } // ERROR "View has no prop onFling$"
+  TextField { value: draft } // ERROR "it's text, and bind text: x"
+  TextField { onChangeText: v => print(v) } // ERROR "TextField has no prop onChangeText: an event is handled with on, on change"
+  Toggle { checked: on } // ERROR "it's on, and bind on: x"
+  ["a"].map(s => Text(s)) // ERROR "an array of views isn't a view: show one for each"
+}

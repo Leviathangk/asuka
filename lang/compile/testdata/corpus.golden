@@ -1,21 +1,21 @@
 == counter
-counter.asuka:8:30: Text has no prop fontSize
-counter.asuka:10:10: Button has no event tap (its events: press)
-counter.asuka:14:10: Button has no event tap (its events: press)
+counter.asuka:8:30: Text has no prop fontSize: font says it all, font: .body, font: .title.bold() or font: Font(size: 18)
+counter.asuka:10:10: Button has no event tap (did you mean press?)
+counter.asuka:14:10: Button has no event tap (did you mean press?)
 == todo
 todo.asuka:12:46: count is a method of [Todo]: call it, count()
 todo.asuka:16:14: isEmpty is a method of string: call it, isEmpty()
-todo.asuka:19:11: [Todo] has no method append
+todo.asuka:19:11: [Todo] has no method append (did you mean push?)
 todo.asuka:35:25: isEmpty is a method of string: call it, isEmpty()
-todo.asuka:36:12: Button has no event tap (its events: press)
+todo.asuka:36:12: Button has no event tap (did you mean press?)
 todo.asuka:44:18: Toggle can't bind isOn: only a control's own value binds (TextField's text, Toggle's on)
-todo.asuka:44:36: [Todo] has no method firstIndex
-todo.asuka:52:16: Button has no event tap (its events: press)
-todo.asuka:52:28: [Todo] has no method removeAll (did you mean removeAt?)
+todo.asuka:44:36: [Todo] has no method firstIndex (did you mean index?)
+todo.asuka:52:16: Button has no event tap (did you mean press?)
+todo.asuka:52:28: [Todo] has no method removeAll: write clear(), or removeWhere(x => …)
 == styles
 styles.asuka:4:15: secondarySystemBackground isn't a semantic color (they're label, secondaryLabel, tertiaryLabel, background, secondaryBackground, groupedBackground, separator, accent, red, orange, yellow, green, blue, purple, pink, gray, clear, secondaryGroupedBackground, onAccent)
 styles.asuka:5:24: Shadow has no parameter blur
-styles.asuka:9:3: a style holds style props, and fontSize isn't one
+styles.asuka:9:3: a style holds style props, and fontSize isn't one: font says it all, font: .body, font: .title.bold() or font: Font(size: 18)
 styles.asuka:10:3: a style holds style props, and weight isn't one (did you mean height?)
 styles.asuka:22:10: unknown type Theme
 styles.asuka:33:22: unknown name selected
@@ -30,7 +30,7 @@ styles.asuka:72:5: View has no prop variant
 styles.asuka:80:12: unknown style box
 == model, mailbox
 mailbox.asuka:15:48: count is a method of [Message]: call it, count()
-mailbox.asuka:30:26: [Message] has no method firstIndex
+mailbox.asuka:30:26: [Message] has no method firstIndex (did you mean index?)
 mailbox.asuka:35:67: count is a method of [Message]: call it, count()
 mailbox.asuka:39:69: Message has no box
 model.asuka:11:36: - doesn't take a Date and a Date
@@ -39,17 +39,17 @@ model.asuka:89:21: isEmpty is a method of [int]: call it, isEmpty()
 model.asuka:94:27: count is a method of [int]: call it, count()
 == concurrency
 concurrency.asuka:9:40: Accelerometer has no case updates
-concurrency.asuka:10:16: [float] has no method append
+concurrency.asuka:10:16: [float] has no method append (did you mean push?)
 concurrency.asuka:15:14: unknown name watch (did you mean Path?)
 concurrency.asuka:16:15: unknown name unwatch
 concurrency.asuka:18:13: unknown name cleanup
 concurrency.asuka:27:13: post can throw: call it with try (try post(…)), or try? for none on an error; and this closure doesn't throw where it's passed: catch the error (try … catch { }, do { } catch { }, try?)
-concurrency.asuka:37:10: Button has no event tap (its events: press)
-concurrency.asuka:41:39: Text has no prop fontSize
+concurrency.asuka:37:10: Button has no event tap (did you mean press?)
+concurrency.asuka:41:39: Text has no prop fontSize: font says it all, font: .body, font: .title.bold() or font: Font(size: 18)
 concurrency.asuka:46:5: a view here does nothing: views go in a component's body
 == app
 == inbox
-inbox.asuka:17:10: Button has no event tap (its events: press)
+inbox.asuka:17:10: Button has no event tap (did you mean press?)
 inbox.asuka:22:10: SearchField can't bind text: a component binds a prop it reports with event textChange(text: string)
 inbox.asuka:28:21: a match in a view takes no guards: put an if in the arm
 inbox.asuka:32:26: isEmpty is a method of string: call it, isEmpty()

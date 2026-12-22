@@ -847,6 +847,10 @@ func (p *parser) parseFile() *SourceFile {
 	for p.tok != EOF {
 		start, i := p.pos, p.i
 		t := p.leading(start)
+		if p.tok == IMPORT && p.importHabit() {
+			p.skipTerminators()
+			continue
+		}
 		if p.tok == IMPORT {
 			d := p.parseImport()
 			d.Trivia = t
@@ -1067,12 +1071,15 @@ func (p *parser) importSegment() *Ident {
 
 func (p *parser) parseDecl() Decl {
 	start := p.pos
+	p.declHabit()
 	var pub Pos
 	if p.tok == PUB {
 		pub = p.pos
 		p.next()
+		p.declHabit()
 	}
 	priv := p.parsePrivate(pub)
+	p.declHabit()
 	var d Decl
 	if p.benchAhead() {
 		// bench "name" { … }: "bench" is a keyword only here.
@@ -1624,6 +1631,7 @@ func (p *parser) parseFieldOrMethod(what string, constants bool) Node {
 		p.next()
 	}
 	priv := p.parsePrivate(pub)
+	p.declHabit()
 	var n Node
 	switch {
 	case p.funcAhead():
@@ -1853,7 +1861,11 @@ func (p *parser) parseFunc(start Pos) *FuncDecl {
 			}
 		}
 	}
-	if p.got(ARROW) {
+	if p.tok == COLON {
+		p.error(p.pos, diag.SyntaxError, "a function's result follows ->: fn area(width: float) -> float")
+		p.next()
+		d.Result = p.parseType()
+	} else if p.got(ARROW) {
 		d.Result = p.parseType()
 	}
 	p.braceOnNextLine() // a signature has no body: { can't start the next line
@@ -2051,6 +2063,15 @@ func (p *parser) item() Item {
 }
 
 func (p *parser) itemAfterPub(start Pos) Item {
+	switch p.tok {
+	case IDENT, FOR:
+		if p.itemHabit() {
+			return &BadItem{Span: p.span(start)}
+		}
+		p.declHabit()
+	case AT:
+		p.stateWrapper()
+	}
 	next := p.peek(1)
 	switch p.tok {
 	case PROP:
@@ -2150,6 +2171,12 @@ func (p *parser) itemAfterPub(start Pos) Item {
 		return d
 	case MATCH:
 		return p.parseMatchStmt()
+	case TRY:
+		if next == LBRACE {
+			p.error(p.pos, diag.SyntaxError, "try goes before a call that throws: a block whose errors are caught is do { … } catch e { … }")
+			p.tok = DO
+			return p.parseDo()
+		}
 	case DO:
 		return p.parseDo()
 	case RETURN:
@@ -2417,7 +2444,11 @@ func (p *parser) parseIfStmt() *IfStmt {
 	start := p.expect(IF)
 	d := &IfStmt{Cond: p.parseCond()}
 	d.Then = p.parseValueBlock(p.valueBlock)
-	if p.continues(ELSE) {
+	if p.tok == IDENT && (p.lit == "elif" || p.lit == "elsif" || p.lit == "elseif") {
+		p.error(p.pos, diag.SyntaxError, "there's no "+p.lit+": write else if")
+		p.tok = IF
+		d.Else = p.parseIfStmt()
+	} else if p.continues(ELSE) {
 		p.next()
 		if p.tok == IF {
 			d.Else = p.parseIfStmt()
@@ -2735,6 +2766,9 @@ func (p *parser) parseBinary(minPrec int) Expr {
 			p.error(opPos, diag.NoSuchOperator, "there's no ?: operator: write if a { b } else { c }")
 			return x
 		}
+		if op == IDENT {
+			op = p.wordOp()
+		}
 		prec := op.Precedence()
 		if prec == 0 || prec < minPrec {
 			return x
@@ -2743,6 +2777,7 @@ func (p *parser) parseBinary(minPrec int) Expr {
 			p.next() // the first >
 		}
 		p.next()
+		p.strictEqual(op, opPos)
 		var y Expr
 		if op == COALESCE || op == POW {
 			y = p.parseBinary(prec) // right-associative
@@ -2783,6 +2818,9 @@ func (p *parser) incDec() bool {
 }
 
 func (p *parser) parseUnary() Expr {
+	if p.tok == IDENT {
+		p.unaryWord()
+	}
 	start := p.pos
 	switch p.tok {
 	case NOT, SUB, TILDE, AWAIT:
@@ -3240,6 +3278,9 @@ func softKeyword(t Token) bool {
 
 func (p *parser) parsePrimary() Expr {
 	start := p.pos
+	if p.markup() {
+		return &BadExpr{Span: p.span(start)}
+	}
 	switch p.tok {
 	case IDENT:
 		return p.ident()

@@ -952,11 +952,15 @@ func (c *Checker) namedType(t *syntax.NamedType) Type {
 				c.errorf(t, diag.NotCType, "%s is a C type: it's written in extern declarations, and Asuka sees it as %s", name, aType(CTypeAsuka(name)))
 				return Invalid
 			}
-			if alt, ok := otherIntNames[name]; ok {
+			alt, ok := otherIntNames[name]
+			if !ok {
+				alt, ok = typeHabits[name]
+			}
+			if ok {
 				c.errorf(t, diag.UndefinedName, "unknown type %s: %s", name, alt)
 				return Invalid
 			}
-			c.errorf(t, diag.UndefinedName, "unknown type %s%s", name, c.suggest(name))
+			c.errorHint(t, diag.UndefinedName, c.suggest(name), "unknown type %s", name)
 			return Invalid
 		}
 		c.info.Uses[t.Path[0]] = o
@@ -1068,6 +1072,14 @@ func (c *Checker) suggest(name string) string {
 	if c.scope == nil {
 		for s := c.pkg.Scope; s != nil; s = s.parent {
 			try(s)
+		}
+	}
+	// Another language's name for it, over a name that's only alike
+	// (VStack is Column, not the navigation's Stack); a slip of one
+	// letter in a name of a value is likelier the program's own.
+	if bestD > 1 || name[0] >= 'A' && name[0] <= 'Z' {
+		if help := habitName(name); help != "" {
+			return help
 		}
 	}
 	if best != "" {

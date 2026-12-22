@@ -176,6 +176,88 @@ pub 3
 			decls: 1,
 		},
 		{
+			name: "other languages' declarations",
+			src: `export fn a() {}
+export const b = 1
+function c(x: int): int { return x }
+class D {
+  func e() {}
+}
+fn f() {
+  const g = 1
+  h(g)
+}
+import I from "i"
+import { j } from "j"
+fn const(val: int) -> int = val
+`,
+			errs: []string{
+				"1:1: there's no export: write pub",
+				"2:1: there's no export: write pub",
+				"3:1: there's no function: write fn add(a: int, b: int) -> int { … }",
+				"4:1: there's no class: write struct for a value with fields and methods, or store for state several components share",
+				"5:3: there's no func: write fn",
+				"8:3: there's no const: write let (a component's value that changes is state count = 0)",
+				"11:1: there's no import … from \"…\": import a package by its path, import std/json, or some of its names, import ./model.{Message}",
+				"12:1: there's no import … from \"…\": import a package by its path, import std/json, or some of its names, import ./model.{Message}",
+			},
+			decls: 6,
+		},
+		{
+			name: "other languages' statements and operators",
+			src: `fn f(xs: [int]) {
+  if a === b {}
+  if a !== b && not c {}
+  if a and b or c {}
+  if a {} elif b {} else {}
+  switch a { case 1: b() }
+  switch (a) {
+    case 1: b()
+  }
+  for (let i = 0; i < 3; i++) { b() }
+  for (const x of xs) { b() }
+  for (i, x) in xs.enumerated() { b() }
+  try { b() } catch (e) { c() }
+  let s = ` + "`" + `a ${b}
+` + "`" + `
+  let d = new Date()
+  switch(a)
+}
+`,
+			errs: []string{
+				"2:8: there's no === operator: write ==, which compares values of one type",
+				"3:8: there's no !== operator: write !=, which compares values of one type",
+				"4:8: there's no and operator: write &&",
+				"5:11: there's no elif: write else if",
+				"6:3: there's no switch: write match x { .ready => …; _ => … }",
+				"7:3: there's no switch: write match x { .ready => …; _ => … }",
+				"10:3: there's no for (…; …; …): write for i in 0..<n { … }, or for x in xs { … }",
+				"11:3: there's no for (…; …; …): write for i in 0..<n { … }, or for x in xs { … }",
+				"13:3: try goes before a call that throws: a block whose errors are caught is do { … } catch e { … }",
+				"14:11: a string isn't in backquotes: write \"Hello, {name}\", and \"\"\"…\"\"\" for one of several lines",
+				"16:11: there's no new: a value is made by its type's name, Point(x: 1, y: 2)",
+			},
+			decls: 1,
+		},
+		{
+			name: "SwiftUI's and React's state and views",
+			src: `component A {
+  @State private var n = 0
+  const [m, setM] = useState(0)
+  return <View>
+    Don't
+  </View>
+}
+fn after(` + "`" + `
+`,
+			errs: []string{
+				"2:3: there's no @State: a component's state is state count = 0, and bind text: draft binds a view to it",
+				"3:3: there's no const [value, setValue]: state is declared state count = 0, read as count and written count = 1",
+				"4:10: there's no JSX: a view is a call, with its props and children in a block, Column { gap: 8; Text(\"Hi\") { font: .title } }",
+			},
+			decls: 1,
+		},
+		{
 			name:  "a number without its 0",
 			src:   "let a = .5\nlet b = x * .25\nlet c = .5s\n",
 			errs:  []string{"1:9: a number starts with a digit: 0.5", "2:13: a number starts with a digit: 0.25", "3:9: a number starts with a digit: 0.5s"},

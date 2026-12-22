@@ -1,6 +1,7 @@
 package check
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/egoist/asuka/lang/diag"
@@ -473,6 +474,10 @@ func (c *Checker) viewItem(it syntax.Item, el *ElementCall) {
 	case *syntax.ExprStmt:
 		t := c.expr(s.X, View)
 		if !IsInvalid(t) && t != View && !(IsOptional(t) && Unopt(t) == View) {
+			if a, ok := t.(*Array); ok && a.Elem == View {
+				c.errorf(s, diag.NotAView, "an array of views isn't a view: show one for each of a list's, for todo in todos key todo.id { … }")
+				break
+			}
 			c.errorf(s, diag.NotAView, "%s isn't a view: a body shows elements and components (Text(\"{x}\") shows a value)", aType(t))
 		}
 	case *syntax.PropSet, *syntax.OnHandler, *syntax.BindItem, *syntax.StyleUse, *syntax.SlotItem:
@@ -881,7 +886,7 @@ func (c *Checker) variantItem(s *syntax.SlotItem, ec *ElementCall) {
 		case m == nil && comp.Members[name.Name] != nil:
 			c.errorf(name, diag.InvalidVariant, "a variant holds style props, and %s is %s's own: set it outside %s { … }", name.Name, ec.Comp.name, s.Name.Name)
 		case m == nil:
-			c.errorf(name, diag.UnknownProp, "a variant holds style props, and %s isn't one%s", name.Name, c.propSuggest(c.styleComp(), name.Name))
+			c.errorHint(name, diag.UnknownProp, c.propSuggest(c.styleComp(), name.Name), "a variant holds style props, and %s isn't one", name.Name)
 		case name.Name == "keys" || name.Name == "actions":
 			c.errorf(name, diag.InvalidVariant, "%s don't change with a state: set them outside %s { … }", name.Name, s.Name.Name)
 			m = nil
@@ -951,8 +956,10 @@ func (c *Checker) propSet(name *syntax.Ident, value syntax.Expr, ec *ElementCall
 		return
 	}
 	if m == nil {
-		c.errorf(name, diag.UnknownProp, "%s has no prop %s%s", ec.Comp.name, name.Name, c.propSuggest(comp, name.Name))
-		c.expr(value, Invalid) // what it'd be is unknown: not asked again
+		c.errorHint(name, diag.UnknownProp, c.propSuggest(comp, name.Name), "%s has no prop %s", ec.Comp.name, name.Name)
+		if _, fn := value.(*syntax.LambdaExpr); !fn {
+			c.expr(value, Invalid) // what it'd be is unknown: not asked again
+		}
 		return
 	}
 	switch m.Kind {
@@ -976,6 +983,9 @@ func (c *Checker) propSet(name *syntax.Ident, value syntax.Expr, ec *ElementCall
 }
 
 func (c *Checker) propSuggest(comp *Component, name string) string {
+	if help := habitProp(comp, name); help != "" {
+		return help
+	}
 	best, bestD := "", 3
 	try := func(n string) {
 		if d := editDistance(name, n); d < len(name) && (d < bestD || d == bestD && n < best) {
@@ -1091,6 +1101,10 @@ func (c *Checker) eventSuggest(comp *Component, name string) string {
 	}
 	if len(events) == 0 {
 		return " (it has no events)"
+	}
+	// Another framework's name for it: on tap is on press.
+	if to := eventRenames[name]; to != "" && slices.Contains(events, to) {
+		return " (did you mean " + to + "?)"
 	}
 	for _, e := range events {
 		if editDistance(e, name) <= 2 {

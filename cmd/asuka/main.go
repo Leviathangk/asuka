@@ -30,6 +30,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -44,8 +45,9 @@ import (
 // scripts/release sets it), "dev" for a build from source.
 var version = "dev"
 
-func usage() {
-	fmt.Fprint(progress.Stderr, `usage:
+func usage() { fmt.Fprint(progress.Stderr, usageText) }
+
+const usageText = `usage:
   asuka new [--bin] <dir>                   make an app, or a program (a command-line tool)
   asuka dev [-t target] [flags] [dir]       run, rebuilding on save, for target: ios (the
                                             simulator), android (an emulator or device), mac,
@@ -83,8 +85,7 @@ func usage() {
   asuka lsp                                 run the language server, for editors (LSP on stdio)
 
 asuka <command> --help lists its flags.
-`)
-}
+`
 
 func main() {
 	stopProfile := startProfile()
@@ -172,7 +173,7 @@ func main() {
 		stopProfile()
 		return
 	default:
-		usage()
+		fmt.Fprintf(progress.Stderr, "asuka: there's no command %s%s; asuka --help lists them\n", os.Args[1], nearCommand(os.Args[1]))
 		exit(2)
 	}
 	ccache.Flush() // the build cache's counts; it's trimmed to its cap
@@ -193,6 +194,35 @@ func main() {
 		exit(1)
 	}
 	stopProfile()
+}
+
+// otherCommands are other tools' names of asuka's commands.
+var otherCommands = map[string]string{
+	"init": "new", "create": "new", "start": "dev", "serve": "dev", "watch": "dev",
+	"format": "fmt", "lint": "check", "typecheck": "check", "docs": "doc",
+	"install": "add", "get": "add", "uninstall": "remove", "rm": "remove", "deploy": "publish", "release": "publish",
+}
+
+// nearCommand is " (did you mean asuka build?)" for a name another
+// tool's command has or close to one of asuka's, else "".
+func nearCommand(name string) string {
+	best, bestD := otherCommands[name], 3
+	if best == "" {
+		for _, l := range strings.Split(usageText, "\n") {
+			c, ok := strings.CutPrefix(l, "  asuka ")
+			if !ok {
+				continue
+			}
+			c, _, _ = strings.Cut(c, " ")
+			if d := editDistance(name, c); d < bestD && d < len(name) {
+				best, bestD = c, d
+			}
+		}
+	}
+	if best == "" {
+		return ""
+	}
+	return " (did you mean asuka " + best + "?)"
 }
 
 // tuneGC lets a command that runs once and exits (check, build, test,
