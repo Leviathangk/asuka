@@ -157,3 +157,10 @@ test "badge, exact alarms and what's hidden in front" {
   expect(try await showing().map(d => d.id) == ["2"])
   expect(device.badge == 5)
 }
+
+test "what's waiting and what shows is timed on the device's clock" {
+  try clock.fake(zone: "Asia/Tokyo")
+  expect(triggerOf(wireTrigger(.at(sat), sat)) == .at(sat.inZone(clock.zone())))
+  expect(scheduledOf(WireScheduled(id: "a", next: sat.unixMilli())).next!.format("EEE HH:mm") == "Sun 00:04")
+  expect(deliveredOf(WireDelivered(id: "a", time: sat.unixMilli())).time.format("EEE HH:mm") == "Sun 00:04")
+}

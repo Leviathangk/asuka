@@ -1,6 +1,7 @@
 import std/archive
 import std/embed
 import std/time
+import platform/clock
 
 // The file forms of std/archive: archives listed, read, extracted and
 // made on disk.
@@ -192,4 +193,14 @@ test "create: a directory's tree, or a file" {
     try createArchive(join([out, "x.zip"]), from: join([src, "nope"]))
     expect(false)
   } catch FsError.notFound(_) {}
+}
+
+test "a file's time is on the device's clock" {
+  try clock.fake(zone: "Asia/Tokyo")
+  let p = join([appDir(), "a.txt"])
+  try write(p, "a".bytes())
+  let e = try stat(p)
+  expect(e.modified.zone == clock.zone())
+  expect((try readDir(appDir())).map(x => x.modified) == [e.modified])
+  expect((try walk(appDir())).map(x => x.modified) == [e.modified])
 }

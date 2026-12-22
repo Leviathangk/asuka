@@ -32,6 +32,7 @@
 
 import std/decimal.{Decimal}
 import std/time
+import platform/clock
 
 /// What kind of product it is.
 pub enum Kind {
@@ -453,7 +454,7 @@ struct StoreOptions {
 
 fn nanos(t: time.Time?) -> int = t?.unixNano() ?? 0
 
-fn timeOf(ns: int) -> time.Time? = if ns == 0 { none } else { time.unixNano(ns) }
+fn timeOf(ns: int) -> time.Time? = if ns == 0 { none } else { time.unixNano(ns, zone: clock.zone()) }
 
 fn txOpt(w: StoreTransaction?) -> Transaction? {
   if let t = w {

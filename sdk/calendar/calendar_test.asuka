@@ -1,4 +1,5 @@
 import std/time
+import platform/clock
 
 test "RRULE: written as RFC 5545 says it" {
   let weekly = Recurrence(frequency: .weekly, interval: 2, days: [Day(weekday: .monday), Day(weekday: .wednesday)], count: 10)
@@ -175,4 +176,14 @@ async fn firstChange() throws -> int {
 async fn poke(f: FakeCalendar) {
   await sleep(20ms)
   f.send()
+}
+
+test "an event is on the device's clock, an all-day one's days in UTC" {
+  try clock.fake(zone: "America/New_York")
+  let nine = time.date(2026, 7, 1, hour: 9, zone: clock.zone())
+  let e = eventOf(wire(Event(title: "Standup", start: nine, end: nine + 1h)))
+  expect(e.start.format("MMM d HH:mm") == "Jul 1 09:00" && e.end.hour() == 10 && e.occurrence == nine)
+  let day = time.date(2026, 7, 1, zone: .utc)
+  let d = eventOf(wire(Event(title: "Canada Day", start: day, end: day + 24h, allDay: true)))
+  expect(d.start.format("MMM d HH:mm") == "Jul 1 00:00" && d.occurrence == day)
 }

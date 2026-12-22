@@ -1,3 +1,5 @@
+import std/time
+
 test "the test's clock: 2026-01-01 in UTC, moving as the test's time does" {
   let t = now()
   expect(t.rfc3339() == "2026-01-01T00:00:00Z")
@@ -17,4 +19,25 @@ test "a ticker ticks every period, until stop" {
     }
   }
   expect(seen == 3)
+}
+
+test "fake puts the device in a zone, daylight saving and all" {
+  try fake(zone: "America/New_York")
+  expect(zone().name() == "America/New_York")
+  expect(now().format("EEE yyyy-MM-dd HH:mm zzz") == "Wed 2025-12-31 19:00 EST")
+  expect(time.unix(1_783_000_000, zone: zone()).format("zzz") == "EDT")
+  let hour = await spawn { now().hour() }
+  expect(hour == 19)
+  var message = ""
+  do {
+    try fake(zone: "Mars/Olympus")
+  } catch e {
+    message = e.message
+  }
+  expect(message.contains("Mars/Olympus") && zone().name() == "America/New_York", message)
+}
+
+test "the next test's clock starts again, in UTC" {
+  await sleep(90s)
+  expect(now().rfc3339() == "2026-01-01T00:01:30Z" && zone() == .utc)
 }

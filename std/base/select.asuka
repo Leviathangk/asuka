@@ -627,7 +627,7 @@ test "a listbox chooses several" {
   let app = mount(SelectDemo())
   app.tap("Home")
   app.tap("Work")
-  app.expect("accounts [\"home\",\"work\"]")
+  app.expect("accounts [\"home\", \"work\"]")
   app.tap("Home")
   app.expect("accounts [\"work\"]")
 }

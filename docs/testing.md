@@ -77,7 +77,9 @@ never comes fails at once ("the test never finished"). The clock is the
 test's: platform/clock's `clock.now()` starts at 2026-01-01T00:00:00Z
 and moves only as the test's time does, and the device's zone
 (`clock.zone()`) is UTC, so a test sees the same dates on every run and
-every computer.
+every computer. A time shown on the wrong clock looks right in UTC:
+`try clock.fake(zone: "America/New_York")` puts the device in another
+zone until the test ends.
 
 What the core reports as the app runs (a load that waited for another
 for nothing, a long hold with no sign of it: [Errors and their

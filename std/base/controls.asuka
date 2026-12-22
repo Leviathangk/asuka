@@ -536,11 +536,11 @@ test "a checkbox checks, and shows its indicator" {
 test "a checkbox group and its parent" {
   let app = mount(ControlsDemo())
   app.tap("B")
-  app.expect("Picked [\"a\",\"b\"]")
+  app.expect("Picked [\"a\", \"b\"]")
   app.tap("All")
   app.expect("Picked []")
   app.tap("All")
-  app.expect("Picked [\"a\",\"b\"]")
+  app.expect("Picked [\"a\", \"b\"]")
 }
 
 test "a switch" {

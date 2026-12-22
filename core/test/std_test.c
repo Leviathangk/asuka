@@ -69,6 +69,17 @@ TEST(local_offsets) {
 	CHECK_EQ_INT(call("clock.wallNanos", NULL, 0, 0).i, AK_TEST_EPOCH);
 	ak_sched_advance(1500000000);
 	CHECK_EQ_INT(call("clock.wallNanos", NULL, 0, 0).i, AK_TEST_EPOCH + 1500000000);
+	// clock.fake's zone, until the next test, whose time starts again.
+	ak_str *paris = ak_str_c("Europe/Paris");
+	call("clock.fakeZone", (ak_val[]){{.p = paris}}, 1, 0);
+	ak_release(paris);
+	CHECK_EQ_INT(offset_at(1782864000), 7200);
+	CHECK_EQ_INT(offset_at(1767225600), 3600);
+	int64_t mono = ak_sched_now();
+	ak_sched_begin_test();
+	CHECK_EQ_INT(offset_at(1782864000), 0);
+	CHECK_EQ_INT(call("clock.wallNanos", NULL, 0, 0).i, AK_TEST_EPOCH);
+	CHECK_EQ_INT(ak_sched_now(), mono);
 	ak_sched_manual_clock(false);
 	if (saved) setenv("TZ", saved, 1);
 	else unsetenv("TZ");

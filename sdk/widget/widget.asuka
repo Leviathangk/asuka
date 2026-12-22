@@ -192,7 +192,7 @@ pub fn actions() -> Stream<Action> = Stream(give => {
   for await b in host.next("widget", "nextAction") {
     let w: WireAction? = try? json.decode(b.string())
     if let x = w {
-      give(Action(kind: x.kind, id: x.id, value: x.value, isOn: x.isOn, config: x.config, at: time.unixMilli(x.atMs), token: x.token))
+      give(Action(kind: x.kind, id: x.id, value: x.value, isOn: x.isOn, config: x.config, at: time.unixMilli(x.atMs, zone: clock.zone()), token: x.token))
     }
   }
 })

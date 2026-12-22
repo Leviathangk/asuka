@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -43,10 +42,18 @@ var (
 	playerErr error
 )
 
-// root is the repository's root.
+// root is the repository's root: the module's of the test that runs, in
+// its package's directory. (Not from this file's path, which a build
+// with -trimpath, some people's GOFLAGS, leaves out.)
 func root() string {
-	_, file, _, _ := runtime.Caller(0)
-	return filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(file))))
+	dir, err := os.Getwd()
+	for err == nil && dir != filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+	return "."
 }
 
 // Player builds the Mac player once per process, with the CLI (asuka dev

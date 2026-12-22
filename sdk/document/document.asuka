@@ -156,12 +156,13 @@ let versionEvery = 5min
 /// The versions in dir, the latest first.
 fn listVersions(dir: string) -> [Version] {
   var out: [Version] = []
+  let zone = clock.zone()
   for e in (try? fs.readDir(dir)) ?? [] {
     if e.isDir || fs.ext(e.name) != ".data" {
       continue
     }
     if let ms = stem(e.name).toInt() {
-      out.push(Version(at: time.unixMilli(ms), path: e.path))
+      out.push(Version(at: time.unixMilli(ms, zone: zone), path: e.path))
     }
   }
   return out.sorted((a, b) => a.at > b.at)

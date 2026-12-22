@@ -21,6 +21,7 @@
 // pickers throw unsupported there, and the clipboard is empty.
 
 import std/time
+import platform/clock
 
 /// The device and the app.
 pub struct Info {
@@ -221,7 +222,7 @@ fn made() throws -> Platform {
 /// The device and the app.
 pub async fn info() throws -> Info {
   let n = try await made().info()
-  let at = (ms: int) => if ms > 0 { time.unixMilli(ms) } else { none }
+  let at = (ms: int) => if ms > 0 { time.unixMilli(ms, zone: clock.zone()) } else { none }
   return Info(model: n.model, system: n.system, systemVersion: n.systemVersion, appVersion: n.appVersion, build: n.build,
     source: n.source, installedAt: at(n.installedMs), updatedAt: at(n.updatedMs))
 }

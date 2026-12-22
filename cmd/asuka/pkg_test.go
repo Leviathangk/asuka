@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -53,6 +54,17 @@ func TestPackageWorkflow(t *testing.T) {
 	}
 	t.Setenv("ASUKA_PKG_CACHE", t.TempDir())
 	root := t.TempDir()
+	// Git's config the test's own, not the user's: its tags signed
+	// (tag.gpgSign), by a program that asks for no key.
+	config := "[user]\n\tname = t\n\temail = t@t\n"
+	signs := runtime.GOOS != "windows"
+	if signs {
+		signer := filepath.Join(root, "signer")
+		os.WriteFile(signer, []byte("#!/bin/sh\ncat >/dev/null\nprintf -- '-----BEGIN PGP SIGNATURE-----\\n\\ntest\\n-----END PGP SIGNATURE-----\\n'\necho '[GNUPG:] SIG_CREATED ' >&2\n"), 0o755)
+		config += "[tag]\n\tgpgSign = true\n[gpg]\n\tprogram = " + signer + "\n"
+	}
+	os.WriteFile(filepath.Join(root, "gitconfig"), []byte(config), 0o644)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
 	origin := filepath.Join(root, "origin.git")
 	os.MkdirAll(origin, 0o755)
 	gitIn(t, origin, "init", "-q", "--bare")
@@ -79,6 +91,9 @@ func TestPackageWorkflow(t *testing.T) {
 	out, err = captureStdout(t, func() error { return cmdPkgPublish([]string{pkg}) })
 	if err != nil {
 		t.Fatalf("publish: %v\n%s", err, out)
+	}
+	if signs && !strings.Contains(gitIn(t, pkg, "cat-file", "tag", "v0.1.0"), "BEGIN PGP SIGNATURE") {
+		t.Error("the tag isn't signed, and git's config says to")
 	}
 	line := regexp.MustCompile(`asuka add (\S+)`).FindStringSubmatch(out)
 	if line == nil || !strings.Contains(out, "tagged   v0.1.0") || !strings.HasSuffix(strings.Split(line[1], "#")[0], "@v0.1.0") {

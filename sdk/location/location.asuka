@@ -22,6 +22,7 @@
 
 import std/math
 import std/time
+import platform/clock
 
 /// How much the user lets the app know where the device is.
 pub enum Level {
@@ -84,7 +85,7 @@ struct Fix {
   time: int = 0
 }
 
-fn positionOf(f: Fix) -> Position = Position(latitude: f.latitude, longitude: f.longitude, accuracy: f.accuracy, altitude: f.altitude, speed: f.speed, course: f.course, time: time.unixNano(f.time))
+fn positionOf(f: Fix) -> Position = Position(latitude: f.latitude, longitude: f.longitude, accuracy: f.accuracy, altitude: f.altitude, speed: f.speed, course: f.course, time: time.unixNano(f.time, zone: clock.zone()))
 
 fn fixOf(p: Position) -> Fix = Fix(latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy, altitude: p.altitude, speed: p.speed, course: p.course, time: p.time.unixNano())
 
@@ -587,7 +588,7 @@ state unreadCrossings: [Crossing] = []
 
 fn deliver(e: Event) {
   if e.crossing {
-    let c = Crossing(region: e.region, kind: e.kind, at: positionOf(e.at), time: time.unixNano(e.time), id: e.id)
+    let c = Crossing(region: e.region, kind: e.kind, at: positionOf(e.at), time: time.unixNano(e.time, zone: clock.zone()), id: e.id)
     if crossingReaders.isEmpty() {
       unreadCrossings.push(c)
     } else {

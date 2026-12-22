@@ -294,10 +294,17 @@ static void (*host_schedule)(uint64_t, int64_t);
 static void (*host_cancel)(uint64_t);
 static bool manual;
 static int64_t manual_now;
+static int64_t wall_from;  // manual_now as the test began: AK_TEST_EPOCH's
+static _Atomic(const char *) test_zone;
 
 int64_t ak_sched_now(void) { return manual ? manual_now : ak_now_ns(); }
 bool ak_sched_manual(void) { return manual; }
-int64_t ak_sched_wall(void) { return manual ? AK_TEST_EPOCH + manual_now : ak_wall_ns(); }
+void ak_sched_set_test_zone(const char *name) { test_zone = name; }
+const char *ak_sched_test_zone(void) {
+	const char *z = test_zone;
+	return z ? z : "UTC";
+}
+int64_t ak_sched_wall(void) { return manual ? AK_TEST_EPOCH + (manual_now - wall_from) : ak_wall_ns(); }
 
 static bool less(const timer *a, const timer *b) { return a->at < b->at || (a->at == b->at && a->id < b->id); }
 
@@ -412,6 +419,12 @@ void ak_sched_set_timer(void (*schedule)(uint64_t, int64_t), void (*cancel)(uint
 void ak_sched_manual_clock(bool on) {
 	manual = on;
 	manual_now = 0;
+	ak_sched_begin_test();
+}
+
+void ak_sched_begin_test(void) {
+	wall_from = manual_now;
+	test_zone = NULL;
 }
 
 uint64_t ak_after(int64_t ns, ak_cb cb, void *ctx) {

@@ -16,6 +16,7 @@
 import platform/host
 import std/json
 import std/time
+import platform/clock
 
 /// What the user has allowed.
 pub enum Access {
@@ -75,7 +76,7 @@ struct WireAsset {
   favorite: bool = false
 }
 
-fn assetOf(w: WireAsset) -> Asset = Asset(id: w.id, width: w.width, height: w.height, created: time.unixMilli(w.created),
+fn assetOf(w: WireAsset) -> Asset = Asset(id: w.id, width: w.width, height: w.height, created: time.unixMilli(w.created, zone: clock.zone()),
   screenshot: w.screenshot, video: w.video, duration: w.duration * 1ms, favorite: w.favorite)
 
 /// A photo or a video as a file: a copy in the app's caches.

@@ -310,7 +310,7 @@ pub fn setAutomaticDownloads(on: bool) { prefs.value.automaticDownloads = on }
 pub fn lastCheck() -> time.Time? {
   let n = prefs.value.lastCheck
   if n == 0 { return none }
-  return time.unixNano(n)
+  return time.unixNano(n, zone: clock.zone())
 }
 
 /// The version the user skipped (Skip This Version): checks in the

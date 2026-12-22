@@ -83,7 +83,7 @@ struct Heard {
 
 fn advertisementOf(h: Heard) -> Advertisement = Advertisement(device: h.device, rssi: h.rssi, localName: h.localName,
   services: h.services, solicited: h.solicited, serviceData: h.serviceData, manufacturerData: h.manufacturerData,
-  txPower: h.txPower, hasTxPower: h.hasTxPower, connectable: h.connectable, time: time.unixNano(h.time))
+  txPower: h.txPower, hasTxPower: h.hasTxPower, connectable: h.connectable, time: time.unixNano(h.time, zone: clock.zone()))
 
 /// What the system brought back for the app (restored()).
 pub struct Restored {

@@ -77,7 +77,9 @@ static const ak_str *str_arg(ak_val *args, uint32_t n) {
 
 static ak_val call(int i, ak_val *args, uint32_t n) {
 	const wrapped *w = &W[i];
-	const ak_str *s = str_arg(args, n);
+	// Only these take a string first: the others' first argument may be a
+	// number (net.udpConnect's handle), no pointer to look at.
+	const ak_str *s = w->kind == IN_PATH || w->kind == IN_PATH_DB || w->kind == IN_ENV ? str_arg(args, n) : NULL;
 	switch (w->kind) {
 	case IN_PATH_DB:
 		// A database in memory reads nothing.

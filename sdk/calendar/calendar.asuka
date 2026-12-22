@@ -111,8 +111,8 @@ pub struct Attendee {
   me: bool = false
 }
 
-/// An event, from start to end (std/time's Times);
-/// an all-day event's are days, in UTC.
+/// An event, from start to end (std/time's Times, on the device's clock
+/// as events() gives them); an all-day event's are days, in UTC.
 pub struct Event {
   id: string = ""
   calendarId: string = ""
@@ -207,12 +207,13 @@ fn wire(e: Event) -> WireEvent = WireEvent(id: e.id, calendarId: e.calendarId, t
   alarms: e.alarms.map(d => d.nanoseconds() / 60_000_000_000))
 
 fn eventOf(w: WireEvent) -> Event {
-  let start = time.unixMilli(w.startMs)
+  let zone = if w.allDay { time.Zone.utc } else { clock.zone() }
+  let start = time.unixMilli(w.startMs, zone: zone)
   return Event(id: w.id, calendarId: w.calendarId, title: w.title, location: w.location, notes: w.notes, url: w.url,
-    start: start, end: time.unixMilli(w.endMs), allDay: w.allDay, recurrence: recurrenceOf(w.rrule),
+    start: start, end: time.unixMilli(w.endMs, zone: zone), allDay: w.allDay, recurrence: recurrenceOf(w.rrule),
     alarms: earliestFirst(w.alarms.map(m => m * 1min)),
     attendees: w.attendees.map(a => Attendee(name: a.name, email: a.email, role: roleOf(a.role), response: responseOf(a.response), me: a.me)),
-    occurrence: if w.occurrenceMs == 0 { start } else { time.unixMilli(w.occurrenceMs) })
+    occurrence: if w.occurrenceMs == 0 { start } else { time.unixMilli(w.occurrenceMs, zone: zone) })
 }
 
 /// Alarms the earliest first, as every platform reads them (EventKit

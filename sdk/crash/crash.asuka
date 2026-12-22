@@ -26,6 +26,7 @@
 
 import std/json
 import std/time
+import platform/clock
 
 /// A frame of a thread's stack, the innermost first.
 pub struct Frame {
@@ -123,7 +124,8 @@ struct WireReport {
 
 fn reportOf(w: WireReport) -> Report {
   let c = w.context
-  return Report(id: w.id, kind: w.kind, fatal: w.fatal, time: time.unixMilli(w.time), message: w.message, text: w.text, threads: w.threads, context: Context(appVersion: c.appVersion, build: c.build, model: c.model, system: c.system, systemVersion: c.systemVersion, arch: c.arch, process: c.process, pid: c.pid, started: time.unixMilli(c.started), uptime: c.uptime, foreground: c.foreground, breadcrumbs: c.breadcrumbs.map(b => Crumb(time: time.unixMilli(b.time), message: b.message)), values: c.values))
+  let zone = clock.zone()
+  return Report(id: w.id, kind: w.kind, fatal: w.fatal, time: time.unixMilli(w.time, zone: zone), message: w.message, text: w.text, threads: w.threads, context: Context(appVersion: c.appVersion, build: c.build, model: c.model, system: c.system, systemVersion: c.systemVersion, arch: c.arch, process: c.process, pid: c.pid, started: time.unixMilli(c.started, zone: zone), uptime: c.uptime, foreground: c.foreground, breadcrumbs: c.breadcrumbs.map(b => Crumb(time: time.unixMilli(b.time, zone: zone), message: b.message)), values: c.values))
 }
 
 /// The platform's record.

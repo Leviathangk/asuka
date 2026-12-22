@@ -13,6 +13,7 @@
 // storage, and spawn's workers each have a copy (docs/web.md).
 
 import std/time
+import platform/clock
 
 /// Why a call failed.
 pub enum FsError: Error {
@@ -157,11 +158,12 @@ pub anythread platform fn exists(path: string) -> bool
 pub fn readDir(path: string) throws -> [Entry] {
   if let names = listNames(path) {
     var out: [Entry] = []
+    let zone = clock.zone()
     for name in names {
       let p = join([path, name])
       // One that went since the listing is left out.
       if let info = statInfo(p) {
-        out.push(entry(p, name, info))
+        out.push(entry(p, name, info, zone))
       }
     }
     return out
@@ -187,12 +189,13 @@ pub fn readDir(path: string) throws -> [Entry] {
 /// it has it all: walk a large tree in spawn { }.
 pub fn walk(dir: string, skip: [string] = []) throws -> [Entry] {
   var out: [Entry] = []
+  let zone = clock.zone()
   // What's still to list, the next last.
-  var todo = (try listed(dir, top: true)).reversed()
+  var todo = (try listed(dir, top: true, zone: zone)).reversed()
   while let e = todo.pop() {
     out.push(e.entry)
     if e.entry.isDir && !e.link && !skip.contains(e.entry.name) {
-      for c in (try listed(e.entry.path, top: false)).reversed() {
+      for c in (try listed(e.entry.path, top: false, zone: zone)).reversed() {
         todo.push(c)
       }
     }
@@ -207,14 +210,14 @@ struct Walked {
 
 // listed is what's in the directory d, for walk: none of it when d went
 // since its own listing (top: it's walk's dir, which must be there).
-fn listed(d: string, top: bool) throws -> [Walked] {
+fn listed(d: string, top: bool, zone: time.Zone) throws -> [Walked] {
   var out: [Walked] = []
   if let names = listNames(d) {
     for name in names {
       let p = join([d, name])
       // One that went since the listing is left out.
       if let info = walkInfo(p) {
-        out.push(Walked(entry: entry(p, name, info), link: info[3] != 0))
+        out.push(Walked(entry: entry(p, name, info, zone), link: info[3] != 0))
       }
     }
   } else if top || failureKind() != 2 {
@@ -226,7 +229,7 @@ fn listed(d: string, top: bool) throws -> [Walked] {
 /// What's at path (a link: what it links to).
 pub fn stat(path: string) throws -> Entry {
   if let info = statInfo(path) {
-    return entry(path, base(path), info)
+    return entry(path, base(path), info, clock.zone())
   }
   throw failure(path)
 }
@@ -312,7 +315,7 @@ pub fn removeAll(path: string) throws {
   }
 }
 
-fn entry(path: string, name: string, info: [int]) -> Entry = Entry(path: path, name: name, isDir: info[0] != 0, size: info[1], modified: time.unixNano(info[2]), isLink: info[3] != 0, mode: info[4])
+fn entry(path: string, name: string, info: [int], zone: time.Zone) -> Entry = Entry(path: path, name: name, isDir: info[0] != 0, size: info[1], modified: time.unixNano(info[2], zone: zone), isLink: info[3] != 0, mode: info[4])
 
 // ---------------------------------------------------------------------
 // Open files

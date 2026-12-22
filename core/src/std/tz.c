@@ -402,7 +402,10 @@ static size_t from_link(const char *path, char *out, size_t cap) {
 size_t ak_tz_local_name(char *out, size_t cap) {
 	if (cap) out[0] = 0;
 	bool utc = false;
-	if (ak_sched_manual()) return put(out, cap, "UTC", 3);
+	if (ak_sched_manual()) {
+		const char *z = ak_sched_test_zone();
+		return put(out, cap, z, strlen(z));
+	}
 	ak_zone_offset(0, &utc);
 	if (utc) return put(out, cap, "UTC", 3);
 	if (ak_tz_local_name_hook) {

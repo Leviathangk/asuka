@@ -497,7 +497,9 @@ func cmdPkgPublish(args []string) error {
 		return err
 	}
 	head, _ := git("rev-parse", "--short", "HEAD")
-	if _, err := git("tag", tag); err != nil {
+	// With a message: git signs the tag where its config says to
+	// (tag.gpgSign), and refuses to sign one without.
+	if _, err := git("tag", "-m", m.Name+" "+m.Version, tag); err != nil {
 		return err
 	}
 	if _, err := git("push", remote, "refs/tags/"+tag); err != nil {

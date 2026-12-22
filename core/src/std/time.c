@@ -9,8 +9,12 @@
 //	clock.monotonic() -> Duration      (rt/lib.c's)
 //	clock.offset(unix) -> int          the device's zone's offset from UTC
 //	                                   at that second, in seconds east (UTC
-//	                                   in tests, so they see the same dates)
+//	                                   in tests, so they see the same dates,
+//	                                   or fakeZone's)
 //	clock.zoneName() -> string         the device's zone's IANA name, or ""
+//	clock.fakeZone(name)               the zone a test's device is in; throws
+//	                                   for a name it doesn't know, and
+//	                                   outside a test
 //
 // std/time's, pure:
 //
@@ -92,7 +96,11 @@ static ak_val wall_nanos(ak_val *args, uint32_t n) {
 // base's: the platform's own, the browser's through its hook, UTC when
 // asuka dev runs the app in UTC).
 static int64_t local_offset(int64_t t) {
-	if (ak_sched_manual()) return 0;
+	if (ak_sched_manual()) {
+		const char *z = ak_sched_test_zone();
+		const ak_tz_name *nm = ak_tz_find(z, strlen(z));
+		return nm ? ak_tz_offset(&ak_tz_zones[nm->zone], t).off : 0;
+	}
 	return ak_zone_offset(t, NULL);
 }
 
@@ -137,6 +145,18 @@ static ak_val local_zone_name_fn(ak_val *args, uint32_t n) {
 	char buf[128];
 	size_t len = ak_tz_local_name(buf, sizeof buf);
 	return (ak_val){.p = ak_str_new(buf, len)};
+}
+
+static ak_val fake_zone_fn(ak_val *args, uint32_t n) {
+	AK_UNUSED(n);
+	if (!ak_sched_manual()) {
+		ak_throw_msg("clock.fake is for tests: an app's zone is its device's");
+		return (ak_val){0};
+	}
+	const ak_tz_name *nm = ak_tz_find(STR(0)->data, STR(0)->len);
+	if (!nm) return zone_id_fn(args, n);  // throws
+	ak_sched_set_test_zone(ak_tz_strs + nm->name);
+	return (ak_val){0};
 }
 
 static ak_val zone_names_fn(ak_val *args, uint32_t n) {
@@ -820,6 +840,7 @@ const ak_lib_entry ak_std_clock[] = {
 	{"clock.wallNanos", wall_nanos},
 	{"clock.offset", local_offset_fn},
 	{"clock.zoneName", local_zone_name_fn},
+	{"clock.fakeZone", fake_zone_fn},
 	{NULL, NULL},
 };
 

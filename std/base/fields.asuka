@@ -341,12 +341,12 @@ component SignUp {
 test "a form validates its fields as it submits" {
   let app = mount(SignUp())
   app.tap("Sign up")
-  app.expect("Too short", "Not an address", "sent \{}")
+  app.expect("Too short", "Not an address", "sent [:]")
   app.type("grace", into: "you")
   app.expectNo("Too short")
   app.type("g@x.org", into: "you@example.com")
   app.tap("Sign up")
-  app.expect("sent \{\"user\":\"grace\",\"mail\":\"g@x.org\"}")
+  app.expect("sent [\"user\": \"grace\", \"mail\": \"g@x.org\"]")
 }
 
 test "the app's errors show until the field changes" {

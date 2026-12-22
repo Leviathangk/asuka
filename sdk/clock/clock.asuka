@@ -12,7 +12,7 @@
 // In tests (asuka test, the fake host) the clock is the test's: now()
 // starts at 2026-01-01T00:00:00Z and moves only as the test's time does
 // (sleep), and the device's zone is UTC, so a test sees the same dates
-// on every run and every computer.
+// on every run and every computer; fake puts it in another.
 
 import std/time
 
@@ -28,6 +28,10 @@ pub fn zone() -> time.Zone = device()
 
 fn device() -> time.Zone {
   let name = zoneName()
+  // The same value as a time's in UTC, which == compares.
+  if name == "UTC" {
+    return .utc
+  }
   if !name.isEmpty() {
     if let z = try? time.zone(name) {
       return z
@@ -36,6 +40,15 @@ fn device() -> time.Zone {
   let off = offset(wallNanos() / 1_000_000_000)
   return if off == 0 { .utc } else { .fixed(seconds: off) }
 }
+
+/// Puts the device in zone (an IANA name), for a test, until it ends: a
+/// test's device is in UTC otherwise, where a time shown on the wrong
+/// clock looks right. Throws for a name the tz database lacks, and
+/// outside a test.
+///
+///   try clock.fake(zone: "America/New_York")
+///   expect(clock.now().format("EEE HH:mm") == "Wed 19:00")
+pub fn fake(zone: string) throws { try fakeZone(zone) }
 
 /// A clock that only goes forward (the system's time can be set back):
 /// for measuring how long something takes.
@@ -83,3 +96,4 @@ pub fn ticker(every: Duration) -> Ticker {
 anythread platform fn wallNanos() -> int
 anythread platform fn offset(unix: int) -> int
 anythread platform fn zoneName() -> string
+platform fn fakeZone(name: string) throws

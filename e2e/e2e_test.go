@@ -1002,6 +1002,7 @@ type linuxScreen struct {
 	dir  string
 	dev  *exec.Cmd
 	logs syncBuffer
+	done chan struct{} // closed as dev ends
 }
 
 // syncBuffer is asuka dev's output, written by its process's copiers.
@@ -1029,10 +1030,24 @@ func (s *linuxScreen) start() {
 	c.Stdout, c.Stderr = &s.logs, &s.logs
 	// The app it runs has its output too: Wait doesn't wait for that.
 	c.WaitDelay = 5 * time.Second
+	from := len(s.logs.String())
 	if err := c.Start(); err != nil {
 		s.t.Fatal(err)
 	}
-	s.dev = c
+	s.dev, s.done = c, make(chan struct{})
+	go func(done chan struct{}) { c.Wait(); close(done) }(s.done)
+	// The app is built first, C and all (SQLite's took a minute on a slow
+	// runner): what a test waits for is counted from its window's start.
+	hang := time.After(10 * time.Minute)
+	for !strings.Contains(s.logs.String()[from:], "built and started") {
+		select {
+		case <-s.done:
+			s.t.Fatalf("asuka dev ended without starting the app:\n%s", s.logs.String())
+		case <-hang:
+			s.t.Fatalf("asuka dev didn't start the app:\n%s", s.logs.String())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // stop stops asuka dev, which stops the app (SIGINT: it quits as it
@@ -1042,13 +1057,11 @@ func (s *linuxScreen) stop() {
 		return
 	}
 	s.dev.Process.Signal(syscall.SIGINT)
-	done := make(chan struct{})
-	go func() { s.dev.Wait(); close(done) }()
 	select {
-	case <-done:
+	case <-s.done:
 	case <-time.After(30 * time.Second):
 		s.dev.Process.Kill()
-		<-done
+		<-s.done
 	}
 	s.dev = nil
 }

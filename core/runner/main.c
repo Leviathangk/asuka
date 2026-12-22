@@ -485,6 +485,7 @@ void ak_runner_run(const ak_func *f, ak_val *args, uint32_t nargs) {
 	ak_os_reset();
 	// What the test's app's mount set: the next test's app its own.
 	ak_locale_reset();
+	ak_sched_begin_test();
 	ak_ui_env_reset();
 	if (dir) {
 		ak_fs_remove_tree(dir);

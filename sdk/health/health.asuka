@@ -145,7 +145,8 @@ pub async fn request(read: [Kind] = [], write: [Kind] = []) throws -> bool {
 /// all of them).
 pub async fn samples(kind: Kind, from: time.Time, to: time.Time, limit: int = 0) throws -> [Sample] {
   let ns = try await made().samples(kind: nameOf(kind), from: millis(from), to: millis(to), limit: limit)
-  return ns.map(n => Sample(kind: kind, value: n.value, start: time.unixMilli(n.start), end: time.unixMilli(n.end), source: n.source))
+  let zone = clock.zone()
+  return ns.map(n => Sample(kind: kind, value: n.value, start: time.unixMilli(n.start, zone: zone), end: time.unixMilli(n.end, zone: zone), source: n.source))
 }
 
 /// kind's total between from and to, for the kinds that add up: steps,

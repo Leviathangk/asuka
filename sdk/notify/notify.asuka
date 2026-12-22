@@ -328,7 +328,7 @@ struct WireDelivered {
   remote: bool = false
 }
 
-fn deliveredOf(w: WireDelivered) -> Delivered = Delivered(id: w.id, title: w.title, subtitle: w.subtitle, body: w.body, url: w.url, data: w.data, category: w.category, thread: w.thread, time: time.unixMilli(w.time), remote: w.remote)
+fn deliveredOf(w: WireDelivered) -> Delivered = Delivered(id: w.id, title: w.title, subtitle: w.subtitle, body: w.body, url: w.url, data: w.data, category: w.category, thread: w.thread, time: time.unixMilli(w.time, zone: clock.zone()), remote: w.remote)
 
 struct WireResponse {
   action: string = ""
@@ -831,7 +831,7 @@ fn wireTrigger(t: Trigger, now: time.Time) -> WireTrigger = match t {
 }
 
 fn triggerOf(w: WireTrigger) -> Trigger = match w.kind {
-  "at" => .at(time.unixMilli(w.at))
+  "at" => .at(time.unixMilli(w.at, zone: clock.zone()))
   "every" => .every(w.seconds * 1s)
   "daily" => .daily(hour: w.hour, minute: w.minute)
   "weekly" => .weekly(weekday: weekdays[(w.weekday + 6) % 7], hour: w.hour, minute: w.minute)
@@ -843,7 +843,7 @@ fn triggerOf(w: WireTrigger) -> Trigger = match w.kind {
 let weekdays: [time.Weekday] = [.sunday, .monday, .tuesday, .wednesday, .thursday, .friday, .saturday]
 
 fn scheduledOf(w: WireScheduled) -> Scheduled = Scheduled(id: w.id, title: w.title, subtitle: w.subtitle, body: w.body, url: w.url, data: w.data,
-  category: w.category, thread: w.thread, trigger: if let t = w.trigger { triggerOf(t) } else { .after(1s) }, next: if w.next > 0 { time.unixMilli(w.next) } else { none })
+  category: w.category, thread: w.thread, trigger: if let t = w.trigger { triggerOf(t) } else { .after(1s) }, next: if w.next > 0 { time.unixMilli(w.next, zone: clock.zone()) } else { none })
 
 fn interruptionName(i: Interruption) -> string = match i {
   .active => ""

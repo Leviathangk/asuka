@@ -17,6 +17,7 @@ import platform/fs
 import platform/host
 import std/json
 import std/time
+import platform/clock
 
 /// The user's iCloud account, as the app sees it.
 pub struct Account {
@@ -103,7 +104,7 @@ struct WireFile {
   uploadError: string = ""
 }
 
-fn fileOf(w: WireFile) -> File = File(path: w.path, name: w.name, dir: w.dir, size: w.size, created: time.unixMilli(w.created), modified: time.unixMilli(w.modified), status: w.status, downloading: w.downloading, downloadProgress: w.downloadPercent / 100.0, uploading: w.uploading, uploaded: w.uploaded, uploadProgress: w.uploadPercent / 100.0, conflicts: w.conflicts, downloadError: w.downloadError, uploadError: w.uploadError)
+fn fileOf(w: WireFile) -> File = File(path: w.path, name: w.name, dir: w.dir, size: w.size, created: time.unixMilli(w.created, zone: clock.zone()), modified: time.unixMilli(w.modified, zone: clock.zone()), status: w.status, downloading: w.downloading, downloadProgress: w.downloadPercent / 100.0, uploading: w.uploading, uploaded: w.uploaded, uploadProgress: w.uploadPercent / 100.0, conflicts: w.conflicts, downloadError: w.downloadError, uploadError: w.uploadError)
 
 struct Event {
   type: string = ""
@@ -414,7 +415,7 @@ pub async fn link(path: string) throws -> Link {
   }
   let b = try await call("link", path.bytes())
   let w: WireLink = try json.decode(b.string())
-  return Link(url: w.url, expires: if w.expires > 0 { time.unixMilli(w.expires) } else { none })
+  return Link(url: w.url, expires: if w.expires > 0 { time.unixMilli(w.expires, zone: clock.zone()) } else { none })
 }
 
 struct WireLink {
@@ -429,7 +430,7 @@ pub async fn conflicts(path: string) throws -> [Version] {
   }
   let b = try await call("versions", path.bytes())
   let ws: [WireVersion] = try json.decode(b.string())
-  return ws.map(w => Version(id: w.id, path: w.path, name: w.name, modified: time.unixMilli(w.modified), device: w.device))
+  return ws.map(w => Version(id: w.id, path: w.path, name: w.name, modified: time.unixMilli(w.modified, zone: clock.zone()), device: w.device))
 }
 
 /// Settles path's conflict: keeping is the version to keep (another
